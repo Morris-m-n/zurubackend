@@ -1,0 +1,8 @@
+﻿venv/
+.venv/
+db.sqlite3
+firebase-key.json
+kyc_docs/
+*.pyc
+__pycache__/
+venv

@@ -1,0 +1,210 @@
+import uuid
+from django.db import models
+from django.contrib.auth.models import User
+
+
+class UserProfile(models.Model):
+    """
+    Core identity model representing the user across both Client and Provider apps.
+    """
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
+    firebase_uid = models.CharField(max_length=128, unique=True, db_index=True)
+
+    # Role Capability Flags
+    is_client = models.BooleanField(default=True)
+    is_provider = models.BooleanField(default=False)
+    
+    # Personal Identity (The Human)
+    first_name = models.CharField(max_length=50, blank=True)
+    last_name = models.CharField(max_length=50, blank=True)
+    phone_number = models.CharField(max_length=20, blank=True, null=True)
+    country = models.CharField(max_length=100, blank=True)
+    profile_picture_url = models.URLField(max_length=500, blank=True, null=True)
+    bio = models.TextField(blank=True)
+    
+    # Onboarding Progress & Audit Timestamps
+    is_profile_complete = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def is_provider_approved(self) -> bool:
+        """
+        Dynamic property: Checks if the linked ProviderProfile is ACTIVE.
+        Avoids redundant boolean fields on UserProfile.
+        """
+        if hasattr(self, 'provider_profile'):
+            return self.provider_profile.status == ProviderStatus.ACTIVE
+        return False
+
+    def __str__(self):
+        roles = []
+        if self.is_client:
+            roles.append("Client")
+        if self.is_provider:
+            roles.append("Provider")
+        role_str = "/".join(roles) if roles else "No-Role"
+        return f"{self.user.email} [{role_str}]"
+        
+# --- PROVIDER DOMAIN MODELS ---
+
+class ProviderStatus(models.TextChoices):
+    UNVERIFIED = 'UNVERIFIED', 'Unverified'
+    PENDING_REVIEW = 'PENDING_REVIEW', 'Pending Review'
+    ACTIVE = 'ACTIVE', 'Active'
+    REJECTED = 'REJECTED', 'Rejected'
+    SUSPENDED = 'SUSPENDED', 'Suspended'
+
+
+class BusinessType(models.TextChoices):
+    INDIVIDUAL = 'INDIVIDUAL', 'Individual / Sole Proprietor'
+    REGISTERED_COMPANY = 'REGISTERED_COMPANY', 'Registered Company (LLC / Partnership)'
+
+
+class ServiceCategory(models.TextChoices):
+    TOUR_GUIDE = 'TOUR_GUIDE', 'Tour Guide & Experiences'
+    ACCOMMODATION = 'ACCOMMODATION', 'Accommodation & Stays'
+    TRANSPORT = 'TRANSPORT', 'Car Rental & Transport'
+    EXCURSION = 'EXCURSION', 'Activities & Excursions'
+    OTHER = 'OTHER', 'Other Services'
+
+
+class ProviderProfile(models.Model):
+    """
+    Public and operational entity for service providers.
+    1:1 relationship with UserProfile.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user_profile = models.OneToOneField(
+        UserProfile, 
+        on_delete=models.CASCADE, 
+        related_name='provider_profile'
+    )
+    
+    # Public Branding & Display
+    business_name = models.CharField(max_length=150)
+    tagline = models.CharField(max_length=255, blank=True)
+    bio = models.TextField(blank=True, help_text="Public description of services offered.")
+    category = models.CharField(
+        max_length=30, 
+        choices=ServiceCategory.choices, 
+        default=ServiceCategory.TOUR_GUIDE
+    )
+    
+    # Media Resources
+    logo_url = models.URLField(max_length=500, blank=True, null=True)
+    cover_image_url = models.URLField(max_length=500, blank=True, null=True)
+    
+    # Operational Contact Information
+    official_email = models.EmailField()
+    support_phone = models.CharField(max_length=20)
+    website_url = models.URLField(blank=True, null=True)
+    
+    # Physical Location
+    physical_address = models.CharField(max_length=255)
+    city_county = models.CharField(max_length=100, help_text="e.g. Nairobi, Mombasa, Eldoret")
+    country = models.CharField(max_length=100, default='Kenya')
+    
+    # State Machine & Admin Review
+    status = models.CharField(
+        max_length=20, 
+        choices=ProviderStatus.choices, 
+        default=ProviderStatus.UNVERIFIED,
+        db_index=True
+    )
+    admin_rejection_reason = models.TextField(blank=True, null=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.business_name} [{self.status}]"
+
+
+class DocumentType(models.TextChoices):
+    NATIONAL_ID_FRONT = 'NATIONAL_ID_FRONT', 'National ID (Front) / Passport'
+    NATIONAL_ID_BACK = 'NATIONAL_ID_BACK', 'National ID (Back)'
+    KRA_PIN_CERT = 'KRA_PIN_CERT', 'KRA PIN Certificate'
+    BUSINESS_PERMIT = 'BUSINESS_PERMIT', 'Business Registration / Permit'
+
+
+class ProviderKYC(models.Model):
+    """
+    Confidential KYC and legal details (Restricted access).
+    """
+    provider = models.OneToOneField(
+        ProviderProfile, 
+        on_delete=models.CASCADE, 
+        related_name='kyc_data'
+    )
+    business_type = models.CharField(
+        max_length=30, 
+        choices=BusinessType.choices, 
+        default=BusinessType.INDIVIDUAL
+    )
+    
+    id_or_passport_number = models.CharField(max_length=50)
+    kra_pin = models.CharField(max_length=30, help_text="Tax identification number")
+    business_registration_number = models.CharField(
+        max_length=50, 
+        blank=True, 
+        null=True,
+        help_text="Required for registered companies"
+    )
+    
+    submitted_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"KYC for {self.provider.business_name}"
+
+
+class KYCDocument(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    kyc = models.ForeignKey(
+        ProviderKYC, 
+        on_delete=models.CASCADE, 
+        related_name='documents'
+    )
+    document_type = models.CharField(max_length=30, choices=DocumentType.choices)
+    file_url = models.URLField(max_length=500, help_text="Firebase Storage direct URL")
+    
+    is_verified = models.BooleanField(default=False)
+    rejection_note = models.CharField(max_length=255, blank=True, null=True)
+    uploaded_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('kyc', 'document_type')
+
+    def __str__(self):
+        return f"{self.document_type} - {self.kyc.provider.business_name}"
+
+
+class PayoutType(models.TextChoices):
+    MPESA_PHONE = 'MPESA_PHONE', 'M-Pesa Registered Number'
+    MPESA_TILL = 'MPESA_TILL', 'M-Pesa Buy Goods Till'
+    MPESA_PAYBILL = 'MPESA_PAYBILL', 'M-Pesa Paybill'
+    BANK_ACCOUNT = 'BANK_ACCOUNT', 'Bank Account'
+
+
+class ProviderPayoutMethod(models.Model):
+    provider = models.ForeignKey(
+        ProviderProfile, 
+        on_delete=models.CASCADE, 
+        related_name='payout_methods'
+    )
+    payout_type = models.CharField(max_length=20, choices=PayoutType.choices)
+    account_name = models.CharField(max_length=150, help_text="Name registered on M-Pesa or Bank")
+    
+    phone_or_till_number = models.CharField(max_length=30, blank=True, null=True)
+    paybill_account_number = models.CharField(max_length=50, blank=True, null=True)
+    
+    bank_name = models.CharField(max_length=100, blank=True, null=True)
+    bank_branch = models.CharField(max_length=100, blank=True, null=True)
+    account_number = models.CharField(max_length=50, blank=True, null=True)
+    
+    is_primary = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.payout_type} ({self.account_name}) - {self.provider.business_name}"
