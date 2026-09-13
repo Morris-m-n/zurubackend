@@ -199,6 +199,7 @@ class SubmitKYCSerializer(serializers.Serializer):
     id_back_url = serializers.URLField(max_length=500)
     kra_pin_cert_url = serializers.URLField(max_length=500)
     business_permit_url = serializers.URLField(max_length=500, required=False, allow_blank=True, allow_null=True)
+    certificate_of_incorporation_url = serializers.URLField(max_length=500, required=False, allow_blank=True, allow_null=True)
     
     payout_details = PayoutDetailsSerializer()
 
@@ -215,28 +216,36 @@ class SubmitKYCSerializer(serializers.Serializer):
         return data
 
     @transaction.atomic
-    def save(self, provider_profile: ProviderProfile):
-        data = dict(self.validated_data)
-        payout_data = data.pop('payout_details')
+    def create(self, validated_data):
+        """
+        Overriding standard `create` method allows `serializer.save(provider_profile=...)` 
+        to naturally pass provider_profile into validated_data.
+        """
+        provider_profile = validated_data.pop('provider_profile')
+        payout_data = validated_data.pop('payout_details')
+
+        # Extract document URLs
+        id_front_url = validated_data.pop('id_front_url')
+        id_back_url = validated_data.pop('id_back_url')
+        kra_pin_cert_url = validated_data.pop('kra_pin_cert_url')
+        business_permit_url = validated_data.pop('business_permit_url', None)
+        cert_incorp_url = validated_data.pop('certificate_of_incorporation_url', None)
 
         # 1. Save or Update ProviderKYC
+        # validated_data now cleanly contains business_type, id_or_passport_number, kra_pin, etc.
         kyc, created = ProviderKYC.objects.update_or_create(
             provider=provider_profile,
-            defaults={
-                'business_type': data['business_type'],
-                'id_or_passport_number': data['id_or_passport_number'],
-                'kra_pin': data['kra_pin'],
-                'business_registration_number': data.get('business_registration_number'),
-            }
+            defaults=validated_data
         )
         logger.info(f"ProviderKYC record {'created' if created else 'updated'} for ProviderProfile ID: {provider_profile.id}")
 
         # 2. Save Document Records
         doc_mappings = [
-            (DocumentType.NATIONAL_ID_FRONT, data.get('id_front_url')),
-            (DocumentType.NATIONAL_ID_BACK, data.get('id_back_url')),
-            (DocumentType.KRA_PIN_CERT, data.get('kra_pin_cert_url')),
-            (DocumentType.BUSINESS_PERMIT, data.get('business_permit_url')),
+            (DocumentType.NATIONAL_ID_FRONT, id_front_url),
+            (DocumentType.NATIONAL_ID_BACK, id_back_url),
+            (DocumentType.KRA_PIN_CERT, kra_pin_cert_url),
+            (DocumentType.BUSINESS_PERMIT, business_permit_url),
+            (DocumentType.CERTIFICATE_OF_INCORPORATION, cert_incorp_url),
         ]
 
         for doc_type, file_url in doc_mappings:
@@ -252,23 +261,23 @@ class SubmitKYCSerializer(serializers.Serializer):
                 )
         logger.info(f"KYC documents updated successfully for ProviderProfile ID: {provider_profile.id}")
 
-        # 3. Save Payout Method
-        ProviderPayoutMethod.objects.filter(provider=provider_profile, is_primary=True).update(is_primary=False)
-        ProviderPayoutMethod.objects.create(
+        # 3. Save or Update Primary Payout Method
+        ProviderPayoutMethod.objects.update_or_create(
             provider=provider_profile,
-            payout_type=payout_data['payout_type'],
-            account_name=payout_data['account_name'],
-            phone_or_till_number=payout_data.get('phone_or_till_number'),
-            paybill_account_number=payout_data.get('paybill_account_number'),
-            bank_name=payout_data.get('bank_name'),
-            bank_branch=payout_data.get('bank_branch'),
-            account_number=payout_data.get('account_number'),
-            is_primary=True
+            is_primary=True,
+            defaults={
+                'payout_type': payout_data['payout_type'],
+                'account_name': payout_data['account_name'],
+                'phone_or_till_number': payout_data.get('phone_or_till_number'),
+                'paybill_account_number': payout_data.get('paybill_account_number'),
+                'bank_name': payout_data.get('bank_name'),
+                'bank_branch': payout_data.get('bank_branch'),
+                'account_number': payout_data.get('account_number'),
+            }
         )
-        logger.info(f"Primary payout method created for ProviderProfile ID: {provider_profile.id}")
+        logger.info(f"Primary payout method updated/created for ProviderProfile ID: {provider_profile.id}")
 
         return kyc
-
 
 class KYCDocumentUploadSerializer(serializers.ModelSerializer):
     class Meta:

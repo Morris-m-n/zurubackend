@@ -127,7 +127,7 @@ class DocumentType(models.TextChoices):
     NATIONAL_ID_BACK = 'NATIONAL_ID_BACK', 'National ID (Back)'
     KRA_PIN_CERT = 'KRA_PIN_CERT', 'KRA PIN Certificate'
     BUSINESS_PERMIT = 'BUSINESS_PERMIT', 'Business Registration / Permit'
-
+    CERTIFICATE_OF_INCORPORATION = 'CERTIFICATE_OF_INCORPORATION', 'Certificate of Incorporation'
 
 class ProviderKYC(models.Model):
     """

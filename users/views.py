@@ -259,58 +259,72 @@ class ProviderProfileSetupView(APIView):
         serializer = ProviderProfileSerializer(provider)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+import os
+import uuid
+import logging
+
+from django.db import transaction
+from django.utils import timezone
+from django.core.files.storage import default_storage
+
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.parsers import MultiPartParser, FormParser
+
+logger = logging.getLogger(__name__)
+
+
 class SubmitKYCView(APIView):
     authentication_classes = [FirebaseAuthentication]
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
-        # 1. Check UserProfile
         user_profile = getattr(request.user, 'profile', None)
         if not user_profile:
-            logger.warning(f"KYC Submission failed: User ID {request.user.id} has no UserProfile.")
             return Response(
                 {"error": "UserProfile missing for this account."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # 2. Check ProviderProfile
         provider_profile = getattr(user_profile, 'provider_profile', None)
         if not provider_profile:
-            logger.warning(f"KYC Submission failed: UserProfile ID {user_profile.id} has no ProviderProfile.")
             return Response(
                 {"error": "ProviderProfile missing. Please complete setup first."},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # 3. Validate Serializer
         serializer = SubmitKYCSerializer(data=request.data)
         if serializer.is_valid():
             try:
-                serializer.save(provider_profile=provider_profile)
-                
-                provider_profile.status = ProviderStatus.PENDING_REVIEW
-                provider_profile.save(update_fields=['status'])
+                with transaction.atomic():
+                    # Passes provider_profile to create() as part of validated_data
+                    serializer.save(provider_profile=provider_profile)
 
-                logger.info(f"KYC details submitted successfully. ProviderProfile ID {provider_profile.id} status updated to PENDING_REVIEW.")
+                    provider_profile.status = ProviderStatus.PENDING_REVIEW
+                    provider_profile.save(update_fields=['status'])
+
                 return Response(
                     {"message": "KYC details submitted successfully."},
                     status=status.HTTP_200_OK
                 )
             except Exception as e:
-                logger.error(f"Unexpected error saving KYC for ProviderProfile ID {provider_profile.id}: {str(e)}", exc_info=True)
+                logger.error(
+                    f"Unexpected error saving KYC for ProviderProfile ID {provider_profile.id}: {str(e)}",
+                    exc_info=True
+                )
                 return Response(
                     {"error": "An error occurred while saving your KYC details. Please try again."},
                     status=status.HTTP_500_INTERNAL_SERVER_ERROR
                 )
 
-        logger.warning(f"KYC Validation failed for ProviderProfile ID {provider_profile.id}: {serializer.errors}")
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        
 class KYCDocumentUploadView(APIView):
     """
     Handles single and bulk document uploads via Multipart.
-    Accepts keys like 'id_front', 'id_back', 'kra_pin_cert', 'business_permit', or 'documents'.
+    Accepts keys like 'id_front', 'id_back', 'kra_pin_cert', 'business_permit',
+    'certificate_of_incorporation', or 'documents'.
     """
     authentication_classes = [FirebaseAuthentication]
     permission_classes = [permissions.IsAuthenticated]
@@ -332,19 +346,20 @@ class KYCDocumentUploadView(APIView):
                 ext = os.path.splitext(file_obj.name)[1]
                 file_path = f"kyc_docs/{uuid.uuid4()}{ext}"
                 saved_path = default_storage.save(file_path, file_obj)
-                
+
                 # Build absolute URL (e.g., http://127.0.0.1:8000/media/kyc_docs/...)
                 file_url = request.build_absolute_uri(default_storage.url(saved_path))
 
-                # 2. Determine document_type from metadata or fallback to key name
+                # 2. Determine document_type from metadata or fallback to key map
                 doc_type = request.data.get('document_type')
-                
+
                 if not doc_type:
                     key_map = {
                         'id_front': DocumentType.NATIONAL_ID_FRONT,
                         'id_back': DocumentType.NATIONAL_ID_BACK,
                         'kra_pin_cert': DocumentType.KRA_PIN_CERT,
                         'business_permit': DocumentType.BUSINESS_PERMIT,
+                        'certificate_of_incorporation': DocumentType.CERTIFICATE_OF_INCORPORATION,
                     }
                     doc_type = key_map.get(part_name, DocumentType.NATIONAL_ID_FRONT)
 
@@ -355,7 +370,7 @@ class KYCDocumentUploadView(APIView):
                     "uploaded_at": timezone.now().isoformat()
                 })
 
-        # Match single-document response expected by frontend clients
+        # Match single-document response expected by Android ViewModel
         if len(uploaded_docs) == 1:
             return Response(uploaded_docs[0], status=status.HTTP_201_CREATED)
 
