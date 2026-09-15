@@ -56,11 +56,6 @@ class ProviderStatus(models.TextChoices):
     SUSPENDED = 'SUSPENDED', 'Suspended'
 
 
-class BusinessType(models.TextChoices):
-    INDIVIDUAL = 'INDIVIDUAL', 'Individual / Sole Proprietor'
-    REGISTERED_COMPANY = 'REGISTERED_COMPANY', 'Registered Company (LLC / Partnership)'
-
-
 class ServiceCategory(models.TextChoices):
     TOUR_GUIDE = 'TOUR_GUIDE', 'Tour Guide & Experiences'
     ACCOMMODATION = 'ACCOMMODATION', 'Accommodation & Stays'
@@ -129,6 +124,11 @@ class DocumentType(models.TextChoices):
     BUSINESS_PERMIT = 'BUSINESS_PERMIT', 'Business Registration / Permit'
     CERTIFICATE_OF_INCORPORATION = 'CERTIFICATE_OF_INCORPORATION', 'Certificate of Incorporation'
 
+class BusinessType(models.TextChoices):
+    INDIVIDUAL = 'INDIVIDUAL', 'Individual / Sole Proprietor'
+    REGISTERED_COMPANY = 'REGISTERED_COMPANY', 'Registered Company (LLC / Partnership)'
+    INSTITUTION = 'INSTITUTION', 'Institution / NGO / School / Religious'
+    
 class ProviderKYC(models.Model):
     """
     Confidential KYC and legal details (Restricted access).
@@ -146,11 +146,24 @@ class ProviderKYC(models.Model):
     
     id_or_passport_number = models.CharField(max_length=50)
     kra_pin = models.CharField(max_length=30, help_text="Tax identification number")
+    
     business_registration_number = models.CharField(
         max_length=50, 
         blank=True, 
         null=True,
         help_text="Required for registered companies"
+    )
+    institution_registration_number = models.CharField(
+        max_length=50,
+        blank=True,
+        null=True,
+        help_text="Required for institutions"
+    )
+    institution_type = models.CharField(
+        max_length=50,
+        blank=True,
+        null=True,
+        help_text="Category/type of institution"
     )
     
     submitted_at = models.DateTimeField(auto_now=True)
