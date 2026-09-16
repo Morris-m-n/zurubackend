@@ -1,0 +1,67 @@
+{% extends 'admin_portal/base.html' %}
+
+{% block title %}KYC Dashboard{% endblock %}
+
+{% block content %}
+<div class="flex justify-between items-center mb-6">
+    <h2 class="text-2xl font-bold text-gray-800">Verification Requests</h2>
+    <div class="flex space-x-2">
+        {% for choice_val, choice_label in status_choices %}
+            <a href="?status={{ choice_val }}" 
+               class="px-4 py-2 rounded-lg text-sm font-semibold border transition
+               {% if current_status == choice_val %} bg-slate-900 text-white border-slate-900 {% else %} bg-white text-gray-600 hover:bg-gray-50 border-gray-300 {% endif %}">
+               {{ choice_label }}
+            </a>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+    <table class="w-full text-left border-collapse">
+        <thead>
+            <tr class="bg-gray-50 border-b border-gray-200 text-xs font-bold text-gray-500 uppercase tracking-wider">
+                <th class="p-4">Business / Provider</th>
+                <th class="p-4">Type</th>
+                <th class="p-4">Status</th>
+                <th class="p-4">Submitted</th>
+                <th class="p-4 text-right">Action</th>
+            </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-100 text-sm">
+            {% for provider in providers %}
+            <tr class="hover:bg-gray-50">
+                <td class="p-4 font-semibold text-gray-900">
+                    {{ provider.business_name|default:provider.user_profile.user.username }}
+                    <div class="text-xs font-normal text-gray-500">{{ provider.user_profile.user.email }}</div>
+                </td>
+                <td class="p-4">
+                    <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700">
+                        {{ provider.kyc_data.business_type|default:"N/A" }}
+                    </span>
+                </td>
+                <td class="p-4">
+                    <span class="px-2.5 py-1 rounded-full text-xs font-bold
+                        {% if provider.status == 'APPROVED' or provider.status == 'ACTIVE' %} bg-emerald-100 text-emerald-800
+                        {% elif provider.status == 'REJECTED' %} bg-rose-100 text-rose-800
+                        {% else %} bg-amber-100 text-amber-800 {% endif %}">
+                        {{ provider.get_status_display }}
+                    </span>
+                </td>
+                <td class="p-4 text-gray-500 text-xs">
+                    {{ provider.kyc_data.submitted_at|date:"M d, Y H:i"|default:"Pending" }}
+                </td>
+                <td class="p-4 text-right">
+                    <a href="{% url 'admin_portal:kyc_detail' provider.id %}" class="bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded text-xs font-bold transition">
+                        Review Documents
+                    </a>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="5" class="p-8 text-center text-gray-500">No applications found under this filter.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

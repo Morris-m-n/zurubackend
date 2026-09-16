@@ -83,20 +83,49 @@ class UserProfileSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A user with this phone number already exists.")
         return value
 
-
-# --- Read/Response Serializers ---
 class KYCDocumentSerializer(serializers.ModelSerializer):
+    file_url = serializers.SerializerMethodField()
+
     class Meta:
         model = KYCDocument
         fields = [
-            'id',
-            'document_type',
-            'file_url',
-            'is_verified',
-            'rejection_note',
+            'id', 
+            'document_type', 
+            'file_url', 
+            'status', 
+            'rejection_note', 
             'uploaded_at',
+            'updated_at',
         ]
-        read_only_fields = ['id', 'is_verified', 'rejection_note', 'uploaded_at']
+
+    def get_file_url(self, obj):
+        if not obj.file_url:
+            return None
+        
+        # If it's already an absolute URL (e.g. stored on S3 or Firebase directly)
+        if obj.file_url.startswith('http://') or obj.file_url.startswith('https://'):
+            return obj.file_url
+
+        # Build absolute URL using request context passed from the view
+        request = self.context.get('request')
+        if request is not None:
+            return request.build_absolute_uri(obj.file_url)
+        
+        return obj.file_url
+                
+# # --- Read/Response Serializers ---
+# class KYCDocumentSerializer(serializers.ModelSerializer):
+#     class Meta:
+#         model = KYCDocument
+#         fields = [
+#             'id',
+#             'document_type',
+#             'file_url',
+#             'is_verified',
+#             'rejection_note',
+#             'uploaded_at',
+#         ]
+#         read_only_fields = ['id', 'is_verified', 'rejection_note', 'uploaded_at']
 
 
 class ProviderKYCSerializer(serializers.ModelSerializer):
@@ -204,20 +233,41 @@ class SubmitKYCSerializer(serializers.Serializer):
         max_length=50, required=False, allow_blank=True, allow_null=True
     )
     
-    id_front_url = serializers.URLField(max_length=500)
-    id_back_url = serializers.URLField(max_length=500)
-    kra_pin_cert_url = serializers.URLField(max_length=500)
-    business_permit_url = serializers.URLField(
+    # Changed from URLField to CharField to accept relative media paths (e.g. /media/...)
+    id_front_url = serializers.CharField(max_length=500)
+    id_back_url = serializers.CharField(max_length=500)
+    kra_pin_cert_url = serializers.CharField(max_length=500)
+    business_permit_url = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
-    certificate_of_incorporation_url = serializers.URLField(
+    certificate_of_incorporation_url = serializers.CharField(
         max_length=500, required=False, allow_blank=True, allow_null=True
     )
     
     payout_details = PayoutDetailsSerializer()
 
+    def validate_url_field(self, value, field_name):
+        """Helper to accept both relative path URIs and absolute HTTP(S) URLs."""
+        if not value:
+            return value
+        val_str = value.strip()
+        if val_str.startswith('/') or val_str.startswith('http://') or val_str.startswith('https://'):
+            return val_str
+        raise serializers.ValidationError(f"Enter a valid URL or path for {field_name}.")
+
     def validate(self, data):
         business_type = data.get('business_type')
+
+        # ----------------------------------------------------
+        # 0. Validate document URLs / paths
+        # ----------------------------------------------------
+        url_fields = [
+            'id_front_url', 'id_back_url', 'kra_pin_cert_url',
+            'business_permit_url', 'certificate_of_incorporation_url'
+        ]
+        for field in url_fields:
+            if data.get(field):
+                data[field] = self.validate_url_field(data[field], field)
 
         # Helper to check if a field contains a non-empty string
         def has_value(field_name):
@@ -332,8 +382,41 @@ class SubmitKYCSerializer(serializers.Serializer):
         )
 
         return kyc
-
+        
 class KYCDocumentUploadSerializer(serializers.ModelSerializer):
     class Meta:
         model = KYCDocument
         fields = ['document_type', 'file_url', 'uploaded_at']
+
+class ProviderKYCDetailSerializer(serializers.ModelSerializer):
+    documents = KYCDocumentSerializer(many=True, read_only=True)
+    payout_details = serializers.SerializerMethodField()
+    overall_status = serializers.CharField(source='provider.status', read_only=True)
+
+    class Meta:
+        model = ProviderKYC
+        fields = [
+            'id',
+            'business_type',
+            'id_or_passport_number',
+            'kra_pin',
+            'business_registration_number',
+            'institution_registration_number',
+            'institution_type',
+            'overall_status',
+            'documents',
+            'payout_details',
+            'submitted_at',
+        ]
+
+    def get_payout_details(self, obj):
+        primary_payout = ProviderPayoutMethod.objects.filter(
+            provider=obj.provider, 
+            is_primary=True
+        ).first()
+        if primary_payout:
+            return ProviderPayoutMethodSerializer(
+                primary_payout, 
+                context=self.context
+            ).data
+        return None

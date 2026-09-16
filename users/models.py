@@ -171,6 +171,15 @@ class ProviderKYC(models.Model):
     def __str__(self):
         return f"KYC for {self.provider.business_name}"
 
+import uuid
+from django.db import models
+
+
+class KYCDocumentStatus(models.TextChoices):
+    PENDING = "PENDING", "Pending"
+    APPROVED = "APPROVED", "Approved"
+    REJECTED = "REJECTED", "Rejected"
+
 
 class KYCDocument(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -182,16 +191,27 @@ class KYCDocument(models.Model):
     document_type = models.CharField(max_length=30, choices=DocumentType.choices)
     file_url = models.URLField(max_length=500, help_text="Firebase Storage direct URL")
     
-    is_verified = models.BooleanField(default=False)
-    rejection_note = models.CharField(max_length=255, blank=True, null=True)
-    uploaded_at = models.DateTimeField(auto_now=True)
+    # 1. Connected to KYCDocumentStatus
+    status = models.CharField(
+        max_length=20,
+        choices=KYCDocumentStatus.choices,
+        default=KYCDocumentStatus.PENDING,
+    )
+    
+    # 2. Text/Char field clean default for Django strings
+    rejection_note = models.TextField(blank=True, default="")
+    
+    # 3. Fixed upload timestamp vs update timestamp
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         unique_together = ('kyc', 'document_type')
+        ordering = ['-uploaded_at']
 
     def __str__(self):
-        return f"{self.document_type} - {self.kyc.provider.business_name}"
-
+        return f"{self.get_document_type_display()} - {self.kyc.provider.business_name}"
+        
 
 class PayoutType(models.TextChoices):
     MPESA_PHONE = 'MPESA_PHONE', 'M-Pesa Registered Number'

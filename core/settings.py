@@ -59,6 +59,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'api.apps.ApiConfig',
 
     # Third-party apps
     'rest_framework',
@@ -66,8 +67,10 @@ INSTALLED_APPS = [
     'corsheaders',
     
     # Local apps
-    'api',
+    # 'api',
     'users',
+    'admin_portal',
+    'notifications'
 ]
 
 MIDDLEWARE = [
@@ -167,3 +170,6 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+# core/settings.py
+
+FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / 'firebase-key.json'
