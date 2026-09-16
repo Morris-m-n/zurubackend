@@ -10,6 +10,9 @@ class UserProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
     firebase_uid = models.CharField(max_length=128, unique=True, db_index=True)
 
+    # Push Notifications
+    fcm_token = models.CharField(max_length=255, blank=True, null=True)
+    
     # Role Capability Flags
     is_client = models.BooleanField(default=True)
     is_provider = models.BooleanField(default=False)

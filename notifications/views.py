@@ -51,3 +51,21 @@ class MarkNotificationReadView(APIView):
             ).update(is_read=True)
 
         return Response({'status': 'success'}, status=status.HTTP_200_OK)
+
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def update_fcm_token(request):
+    fcm_token = request.data.get('fcm_token')
+    
+    if not fcm_token:
+        return Response({'error': 'fcm_token is required'}, status=400)
+        
+    profile = request.user.profile
+    profile.fcm_token = fcm_token
+    profile.save(update_fields=['fcm_token'])
+    
+    return Response({'status': 'FCM token updated successfully'})

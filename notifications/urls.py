@@ -4,6 +4,7 @@ from .views import (
     NotificationListView,
     UnreadNotificationCountView,
     MarkNotificationReadView,
+    update_fcm_token,
 )
 
 app_name = 'notifications'
@@ -36,4 +37,6 @@ urlpatterns = [
         MarkNotificationReadView.as_view(), 
         name='mark-single-read'
     ),
+
+    path('fcm-token/', update_fcm_token, name='update_fcm_token'),
 ]
