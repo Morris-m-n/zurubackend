@@ -70,7 +70,8 @@ INSTALLED_APPS = [
     # 'api',
     'users',
     'admin_portal',
-    'notifications'
+    'notifications',
+    'providers',
 ]
 
 MIDDLEWARE = [

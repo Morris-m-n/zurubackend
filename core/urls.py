@@ -9,6 +9,7 @@ urlpatterns = [
     path('api/', include('api.urls')),
     path('api/users/', include('users.urls')),
     path('api/notifications/', include('notifications.urls', namespace='notifications')),
+    path('api/providers/', include('providers.urls')),
 ]
 
 if settings.DEBUG:
