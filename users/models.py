@@ -116,6 +116,15 @@ class ProviderProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    organization = models.ForeignKey(
+    'self',
+    on_delete=models.SET_NULL,
+    null=True,
+    blank=True,
+    related_name='members',
+    help_text="Parent provider/organization this account belongs to."
+    )
+
     def __str__(self):
         return f"{self.business_name} [{self.status}]"
 

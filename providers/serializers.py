@@ -154,3 +154,32 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
 
     def get_active_services_count(self, obj) -> int:
         return 0
+
+from rest_framework import status, permissions, serializers
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.db.models import Q
+from .models import ProviderProfile, OrganizationInvitation, OrganizationInvitationStatus
+from users.models import ProviderStatus
+
+from rest_framework import serializers
+from users.models import ProviderProfile
+
+
+class ProviderSearchSerializer(serializers.ModelSerializer):
+    category_display = serializers.CharField(
+        source="get_category_display", read_only=True
+    )
+    logo_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProviderProfile
+        fields = ["id", "business_name", "category_display", "logo_url", "city_county"]
+
+    def get_logo_url(self, obj) -> str | None:
+        if not obj.logo_url:
+            return None
+        if obj.logo_url.startswith(("http://", "https://")):
+            return obj.logo_url
+        request = self.context.get("request")
+        return request.build_absolute_uri(obj.logo_url) if request else obj.logo_url

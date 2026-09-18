@@ -157,3 +157,140 @@ class ProviderImageUploadView(APIView):
 
         response_data["message"] = "Branding images updated successfully."
         return Response(response_data, status=status.HTTP_200_OK)
+
+
+
+
+
+
+
+
+
+
+
+
+
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from django.db.models import Q
+
+from users.models import ProviderProfile, ProviderStatus
+from .models import OrganizationInvitation, OrganizationInvitationStatus
+from .serializers import ProviderSearchSerializer
+
+
+class SearchApprovedProvidersView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        query = request.query_params.get("q", "").strip()
+
+        if not query or len(query) < 2:
+            return Response([])
+
+        current_provider = getattr(request.user.profile, "provider_profile", None)
+
+        if not current_provider:
+            return Response(
+                {"error": "User does not have an active provider profile."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Query verified providers excluding self and already attached members
+        providers = (
+            ProviderProfile.objects.filter(
+                status=ProviderStatus.ACTIVE,
+                organization__isnull=True,
+            )
+            .exclude(id=current_provider.id)
+            .filter(
+                Q(business_name__icontains=query) | Q(official_email__icontains=query)
+            )[:20]
+        )
+
+        serializer = ProviderSearchSerializer(
+            providers, many=True, context={"request": request}
+        )
+        return Response(serializer.data)
+
+
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from users.models import ProviderProfile, ProviderStatus
+from notifications.models import NotificationType
+from notifications.utils import send_notification  # Adjust module path if needed
+from .models import OrganizationInvitation, OrganizationInvitationStatus
+
+
+class SendProviderInviteView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        invitee_id = request.data.get("invitee_id")
+        org_provider = getattr(request.user.profile, "provider_profile", None)
+
+        if not org_provider:
+            return Response(
+                {"error": "Only valid provider accounts can send invitations."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        if not invitee_id:
+            return Response(
+                {"error": "invitee_id is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Prevent self-invitation
+        if str(org_provider.id) == str(invitee_id):
+            return Response(
+                {"error": "You cannot send an invitation to yourself."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            invitee = ProviderProfile.objects.select_related(
+                "user_profile__user"
+            ).get(id=invitee_id, status=ProviderStatus.ACTIVE)
+        except ProviderProfile.DoesNotExist:
+            return Response(
+                {"error": "Verified provider not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if invitee.organization is not None:
+            return Response(
+                {"error": "Provider is already attached to an organization."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        invitation, created = OrganizationInvitation.objects.update_or_create(
+            organization=org_provider,
+            invitee=invitee,
+            defaults={"status": OrganizationInvitationStatus.PENDING},
+        )
+
+        # --- Dispatch Notification ---
+        recipient_user = invitee.user_profile.user
+        send_notification(
+            recipient=recipient_user,
+            title="New Organization Invitation",
+            message=f"{org_provider.business_name} invited you to join their organization team.",
+            notification_type=NotificationType.TEAM_INVITATION,
+            metadata={
+                "invitation_id": str(invitation.id),
+                "organization_id": str(org_provider.id),
+                "organization_name": org_provider.business_name,
+            },
+        )
+
+        return Response(
+            {
+                "message": "Invitation sent successfully.",
+                "invitation_id": str(invitation.id),
+            },
+            status=status.HTTP_201_CREATED,
+        )

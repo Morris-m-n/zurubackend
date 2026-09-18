@@ -9,7 +9,7 @@ class NotificationType(models.TextChoices):
     KYC_PENDING = 'KYC_PENDING', 'KYC Pending Review'
     SYSTEM = 'SYSTEM', 'System Announcement'
     BOOKING = 'BOOKING', 'Booking Update'
-
+    TEAM_INVITATION = 'TEAM_INVITATION', 'Team Invitation'  # 👈 Added
 
 class Notification(models.Model):
     recipient = models.ForeignKey(
