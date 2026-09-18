@@ -183,3 +183,23 @@ class ProviderSearchSerializer(serializers.ModelSerializer):
             return obj.logo_url
         request = self.context.get("request")
         return request.build_absolute_uri(obj.logo_url) if request else obj.logo_url
+
+
+
+from rest_framework import serializers
+from users.models import ProviderProfile
+
+class OrganizationMemberSerializer(serializers.ModelSerializer):
+    email = serializers.EmailField(source="official_email", read_only=True)
+    full_name = serializers.CharField(source="user_profile.user.get_full_name", read_only=True)
+
+    class Meta:
+        model = ProviderProfile
+        fields = [
+            "id",
+            "business_name",
+            "email",
+            "full_name",
+            "status",
+            "created_at",
+        ]
