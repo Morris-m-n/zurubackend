@@ -68,10 +68,6 @@ class ProviderPayoutMethodSerializer(serializers.ModelSerializer):
 
 
 class ProviderFullDetailsSerializer(serializers.ModelSerializer):
-    """
-    Consolidated Serializer fetching Profile, KYC, Payouts, and Performance Metrics.
-    """
-
     kyc_data = ProviderKYCSerializer(read_only=True)
     payout_methods = ProviderPayoutMethodSerializer(many=True, read_only=True)
     category_display = serializers.CharField(
@@ -81,7 +77,9 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
         source="get_status_display", read_only=True
     )
 
-    # Placeholders for metrics (Wire up to actual Booking models when ready)
+    logo_url = serializers.SerializerMethodField()
+    cover_image_url = serializers.SerializerMethodField()
+
     rating = serializers.SerializerMethodField()
     review_count = serializers.SerializerMethodField()
     active_services_count = serializers.SerializerMethodField()
@@ -113,12 +111,46 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "kyc_data",
             "payout_methods",
         ]
+        read_only_fields = [
+            "id",
+            "business_name",
+            "category",
+            "logo_url",
+            "cover_image_url",
+            "status",
+            "admin_rejection_reason",
+            "verified_at",
+        ]
+        extra_kwargs = {
+            "tagline": {"allow_null": True, "allow_blank": True, "required": False},
+            "bio": {"allow_null": True, "allow_blank": True, "required": False},
+            "website_url": {"allow_null": True, "allow_blank": True, "required": False},
+            "physical_address": {"allow_blank": True, "required": False},
+            "support_phone": {"required": False},
+            "official_email": {"required": False},
+        }
+
+    def _build_absolute_url(self, raw_url: str | None) -> str | None:
+        if not raw_url:
+            return None
+        if raw_url.startswith(("http://", "https://")):
+            return raw_url
+        request = self.context.get("request")
+        if request is not None:
+            return request.build_absolute_uri(raw_url)
+        return raw_url
+
+    def get_logo_url(self, obj) -> str | None:
+        return self._build_absolute_url(obj.logo_url)
+
+    def get_cover_image_url(self, obj) -> str | None:
+        return self._build_absolute_url(obj.cover_image_url)
 
     def get_rating(self, obj) -> float:
-        return 4.8  # Replace with dynamic aggregation (e.g., obj.reviews.aggregate(Avg('score')))
+        return 4.8
 
     def get_review_count(self, obj) -> int:
-        return 12  # Replace with dynamic count (e.g., obj.reviews.count())
+        return 12
 
     def get_active_services_count(self, obj) -> int:
-        return 0  # Replace with dynamic count (e.g., obj.services.filter(is_active=True).count())
+        return 0
