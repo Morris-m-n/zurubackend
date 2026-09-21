@@ -72,6 +72,7 @@ INSTALLED_APPS = [
     'admin_portal',
     'notifications',
     'providers',
+    'services',
 ]
 
 MIDDLEWARE = [

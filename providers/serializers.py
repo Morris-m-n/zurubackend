@@ -67,9 +67,72 @@ class ProviderPayoutMethodSerializer(serializers.ModelSerializer):
         ]
 
 
+class OrganizationSummarySerializer(serializers.ModelSerializer):
+    """
+    Exposes enriched public organization metadata to member providers.
+    """
+    category_display = serializers.CharField(
+        source="get_category_display", read_only=True
+    )
+    status_display = serializers.CharField(
+        source="get_status_display", read_only=True
+    )
+    logo_url = serializers.SerializerMethodField()
+    cover_image_url = serializers.SerializerMethodField()
+    rating = serializers.SerializerMethodField()
+    review_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProviderProfile
+        fields = [
+            "id",
+            "business_name",
+            "tagline",
+            "bio",
+            "category_display",
+            "logo_url",
+            "cover_image_url",
+            "official_email",
+            "support_phone",
+            "website_url",
+            "city_county",
+            "country",
+            "status",
+            "status_display",
+            "rating",
+            "review_count",
+        ]
+
+    def _build_absolute_url(self, raw_url: str | None) -> str | None:
+        if not raw_url:
+            return None
+        if raw_url.startswith(("http://", "https://")):
+            return raw_url
+        request = self.context.get("request")
+        return request.build_absolute_uri(raw_url) if request else raw_url
+
+    def get_logo_url(self, obj) -> str | None:
+        return self._build_absolute_url(obj.logo_url)
+
+    def get_cover_image_url(self, obj) -> str | None:
+        return self._build_absolute_url(obj.cover_image_url)
+
+    def get_rating(self, obj) -> float:
+        # Replace with your actual review aggregation logic
+        return getattr(obj, "average_rating", 4.8)
+
+    def get_review_count(self, obj) -> int:
+        # Replace with your actual review count logic
+        return getattr(obj, "total_reviews", 0)
+
+        
 class ProviderFullDetailsSerializer(serializers.ModelSerializer):
     kyc_data = ProviderKYCSerializer(read_only=True)
     payout_methods = ProviderPayoutMethodSerializer(many=True, read_only=True)
+    
+    # 👈 Expose restricted organization details
+    organization = OrganizationSummarySerializer(read_only=True)
+
     category_display = serializers.CharField(
         source="get_category_display", read_only=True
     )
@@ -110,6 +173,7 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "active_services_count",
             "kyc_data",
             "payout_methods",
+            "organization",  # 👈 Included in output
         ]
         read_only_fields = [
             "id",
@@ -120,6 +184,7 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "status",
             "admin_rejection_reason",
             "verified_at",
+            "organization",
         ]
         extra_kwargs = {
             "tagline": {"allow_null": True, "allow_blank": True, "required": False},
@@ -145,7 +210,7 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
 
     def get_cover_image_url(self, obj) -> str | None:
         return self._build_absolute_url(obj.cover_image_url)
-
+        
     def get_rating(self, obj) -> float:
         return 4.8
 
@@ -166,15 +231,28 @@ from rest_framework import serializers
 from users.models import ProviderProfile
 
 
+from rest_framework import serializers
+from users.models import ProviderProfile
+from .models import OrganizationInvitation, OrganizationInvitationStatus
+
+
 class ProviderSearchSerializer(serializers.ModelSerializer):
     category_display = serializers.CharField(
         source="get_category_display", read_only=True
     )
     logo_url = serializers.SerializerMethodField()
+    is_invited = serializers.SerializerMethodField()
 
     class Meta:
         model = ProviderProfile
-        fields = ["id", "business_name", "category_display", "logo_url", "city_county"]
+        fields = [
+            "id",
+            "business_name",
+            "category_display",
+            "logo_url",
+            "city_county",
+            "is_invited",
+        ]
 
     def get_logo_url(self, obj) -> str | None:
         if not obj.logo_url:
@@ -184,6 +262,20 @@ class ProviderSearchSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         return request.build_absolute_uri(obj.logo_url) if request else obj.logo_url
 
+    def get_is_invited(self, obj) -> bool:
+        request = self.context.get("request")
+        if not request or not hasattr(request.user, "profile"):
+            return False
+
+        org_provider = getattr(request.user.profile, "provider_profile", None)
+        if not org_provider:
+            return False
+
+        return OrganizationInvitation.objects.filter(
+            organization=org_provider,
+            invitee=obj,
+            status=OrganizationInvitationStatus.PENDING,
+        ).exists()
 
 
 from rest_framework import serializers

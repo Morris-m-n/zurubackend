@@ -6,7 +6,8 @@ from .views import(
     SearchApprovedProvidersView,
     AcceptProviderInviteView,
     OrganizationMembersListView,
-    DeclineProviderInviteView
+    DeclineProviderInviteView,
+    LeaveOrganizationView, RemoveOrganizationMemberView
     )
 
 urlpatterns = [
@@ -20,6 +21,16 @@ urlpatterns = [
 
     path("invitations/<uuid:invitation_id>/decline/",DeclineProviderInviteView.as_view(),name="decline-provider-invite",),
 
-    path("members/",OrganizationMembersListView.as_view(),name="organization-members-list",
-),
+    path("members/",OrganizationMembersListView.as_view(),name="organization-members-list",),
+
+    path(
+        "leave/",
+        LeaveOrganizationView.as_view(),
+        name="leave-organization",
+    ),
+    path(
+        "members/<uuid:member_id>/remove/",
+        RemoveOrganizationMemberView.as_view(),
+        name="remove-organization-member",
+    ),
 ]

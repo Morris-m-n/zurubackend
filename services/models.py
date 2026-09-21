@@ -1,0 +1,262 @@
+from django.db import models
+
+# Create your models here.
+import uuid
+from django.db import models
+from django.core.validators import MinValueValidator, MaxValueValidator
+
+
+# ==========================================
+# 0. COMMON CHOICES (Dropdown Enums)
+# ==========================================
+class ServiceStatus(models.TextChoices):
+    DRAFT = "DRAFT", "Draft"
+    ACTIVE = "ACTIVE", "Active"
+    INACTIVE = "INACTIVE", "Inactive"
+    SUSPENDED = "SUSPENDED", "Suspended"
+
+
+class Currency(models.TextChoices):
+    KES = "KES", "Kenyan Shilling (KES)"
+    USD = "USD", "US Dollar ($)"
+    EUR = "EUR", "Euro (€)"
+
+
+# ==========================================
+# 1. ABSTRACT BASE MODEL
+# ==========================================
+class BaseService(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    
+    # 🏢 Ownership (Organization / Primary Provider)
+    organization = models.ForeignKey(
+        "providers.ProviderProfile",
+        on_delete=models.CASCADE,
+        related_name="%(class)s_services",
+        help_text="The parent provider/organization offering this service."
+    )
+    
+    # 📝 Universal Core Information
+    title = models.CharField(
+        max_length=255, 
+        help_text="Catchy title (e.g. '4x4 Safari Landcruiser', 'Lakeview Villa', 'Mt. Longonot Day Hike')"
+    )
+    tagline = models.CharField(max_length=255, blank=True, null=True)
+    description = models.TextField(help_text="Full detailed overview of the offering.")
+    
+    # 📍 Location & Geospatial Data
+    physical_address = models.CharField(max_length=255, blank=True, null=True)
+    city_county = models.CharField(max_length=100, help_text="e.g. Nairobi, Naivasha, Diani")
+    country = models.CharField(max_length=100, default="Kenya")
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    
+    # 💰 Pricing Structure
+    base_price = models.DecimalField(
+        max_digits=12, 
+        decimal_places=2, 
+        validators=[MinValueValidator(0)],
+        help_text="Standard rate (Nightly for Stay, Daily/Trip for Ride, Per Person for Go)"
+    )
+    currency = models.CharField(max_length=10, choices=Currency.choices, default=Currency.KES)
+    
+    # ⚙️ Platform Status
+    status = models.CharField(max_length=20, choices=ServiceStatus.choices, default=ServiceStatus.DRAFT)
+    is_featured = models.BooleanField(default=False)
+    
+    # 🕒 Audit Timestamps
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        abstract = True
+
+
+# ==========================================
+# 2. STAY SERVICE (Accommodations)
+# ==========================================
+class StayCategory(models.TextChoices):
+    HOTEL = "HOTEL", "Hotel / Resort"
+    VILLA = "VILLA", "Villa / Standalone House"
+    APARTMENT = "APARTMENT", "Apartment / Serviced Flat"
+    GLAMPING = "GLAMPING", "Glamping / Luxury Tent"
+    CAMPSITE = "CAMPSITE", "Campsite / Bare Pitch"
+    BED_AND_BREAKFAST = "BNB", "Bed & Breakfast / Guest House"
+
+
+class AccommodationType(models.TextChoices):
+    ENTIRE_PLACE = "ENTIRE_PLACE", "Entire Place"
+    PRIVATE_ROOM = "PRIVATE_ROOM", "Private Room"
+    SHARED_ROOM = "SHARED_ROOM", "Shared Room / Hostel Bed"
+
+
+class StayService(BaseService):
+    category = models.CharField(max_length=30, choices=StayCategory.choices) # 👈 Dropdown
+    accommodation_type = models.CharField(
+        max_length=30, 
+        choices=AccommodationType.choices, 
+        default=AccommodationType.ENTIRE_PLACE
+    ) # 👈 Dropdown
+
+    # Capacity & Layout
+    max_guests = models.PositiveIntegerField(default=1)
+    bedrooms = models.PositiveIntegerField(default=1)
+    beds = models.PositiveIntegerField(default=1)
+    bathrooms = models.DecimalField(max_digits=3, decimal_places=1, default=1.0) # Allows 1.5 baths
+
+    # Operational Timings
+    check_in_time = models.TimeField(default="14:00")
+    check_out_time = models.TimeField(default="10:00")
+
+    # Key Amenities (Explicit Booleans for fast indexed filtering)
+    has_wifi = models.BooleanField(default=False)
+    has_swimming_pool = models.BooleanField(default=False)
+    has_air_con = models.BooleanField(default=False)
+    has_parking = models.BooleanField(default=False)
+    has_backup_generator = models.BooleanField(default=False)
+    is_pet_friendly = models.BooleanField(default=False)
+    has_kitchen = models.BooleanField(default=False)
+
+    # Policies
+    house_rules = models.TextField(blank=True, null=True, help_text="No smoking, no loud parties after 10 PM, etc.")
+    cancellation_policy = models.TextField(blank=True, null=True)
+
+    class Meta:
+        db_table = "stay_services"
+
+
+# ==========================================
+# 3. RIDE SERVICE (Transport & Rentals)
+# ==========================================
+class RideCategory(models.TextChoices):
+    SELF_DRIVE = "SELF_DRIVE", "Self-Drive Rental"
+    CHAUFFEUR = "CHAUFFEUR", "Chauffered Drive / Taxi"
+    AIRPORT_TRANSFER = "AIRPORT_TRANSFER", "Airport Transfer"
+    SAFARI_HIRE = "SAFARI_HIRE", "Safari / Tour Vehicle"
+    BOAT_CHARTER = "BOAT_CHARTER", "Boat / Watercraft Charter"
+
+
+class VehicleType(models.TextChoices):
+    SEDAN = "SEDAN", "Sedan / Hatchback"
+    SUV = "SUV", "SUV / Crossover"
+    FOUR_BY_FOUR = "4X4_LANDCRUISER", "4x4 Safari Land Cruiser / Patrol"
+    MINIVAN = "MINIVAN", "Minivan / Tour Van (7-14 Seater)"
+    BUS = "BUS", "Coaster / Bus (20+ Seater)"
+    MOTORBIKE = "MOTORBIKE", "Motorbike / Scooter"
+    BOAT = "BOAT", "Speedboat / Dhow / Yacht"
+
+
+class TransmissionType(models.TextChoices):
+    AUTOMATIC = "AUTOMATIC", "Automatic"
+    MANUAL = "MANUAL", "Manual"
+
+
+class FuelType(models.TextChoices):
+    PETROL = "PETROL", "Petrol"
+    DIESEL = "DIESEL", "Diesel"
+    HYBRID = "HYBRID", "Hybrid"
+    ELECTRIC = "ELECTRIC", "Electric"
+
+
+class RideService(BaseService):
+    category = models.CharField(max_length=30, choices=RideCategory.choices) # 👈 Dropdown
+    vehicle_type = models.CharField(max_length=30, choices=VehicleType.choices) # 👈 Dropdown
+    
+    # Vehicle Identity
+    vehicle_make = models.CharField(max_length=50, help_text="e.g. Toyota, Nissan, Land Rover")
+    vehicle_model = models.CharField(max_length=50, help_text="e.g. Land Cruiser, Prado, Axio")
+    registration_number = models.CharField(max_length=20, unique=True, help_text="e.g. KDA 123X")
+    registration_year = models.PositiveIntegerField(null=True, blank=True)
+
+    # Technical Specs
+    transmission = models.CharField(max_length=20, choices=TransmissionType.choices, default=TransmissionType.AUTOMATIC) # 👈 Dropdown
+    fuel_type = models.CharField(max_length=20, choices=FuelType.choices, default=FuelType.DIESEL) # 👈 Dropdown
+    passenger_capacity = models.PositiveIntegerField(default=4)
+    luggage_capacity = models.PositiveIntegerField(default=2)
+
+    # Off-Road & Comfort Capabilities
+    is_4x4 = models.BooleanField(default=False)
+    has_pop_up_roof = models.BooleanField(default=False, help_text="Common for safari game drives")
+    has_air_con = models.BooleanField(default=True)
+    has_roof_rack = models.BooleanField(default=False)
+
+    # Operation Mode & Driver Assignment
+    is_driver_included = models.BooleanField(default=False, help_text="True for Chauffeur/Transfer, False for Self-Drive")
+    assigned_driver = models.ForeignKey(
+        "providers.ProviderProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_rides",
+        help_text="If chauffeur-driven, select an active driver profile under the organization."
+    )
+
+    # Self-Drive Requirements (Only used if is_driver_included = False)
+    requires_deposit = models.BooleanField(default=False)
+    security_deposit_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    min_driver_age = models.PositiveIntegerField(default=21, null=True, blank=True)
+
+    class Meta:
+        db_table = "ride_services"
+
+
+# ==========================================
+# 4. GO SERVICE (Experiences & Destinations)
+# ==========================================
+class GoCategory(models.TextChoices):
+    HIKE_TREK = "HIKE_TREK", "Hike / Trekking"
+    CULTURAL_MUSEUM = "CULTURAL_MUSEUM", "Museum, Park & Cultural Entry"
+    DAY_TOUR = "DAY_TOUR", "Guided City / Excursion Day Tour"
+    WATER_SPORTS = "WATER_SPORTS", "Water Sports & Boat Trips"
+    EXTREME_ADVENTURE = "EXTREME_ADVENTURE", "Extreme Sports (Zipline, Rafting, Quad)"
+    FOOD_NIGHTLIFE = "FOOD_NIGHTLIFE", "Culinary, Tasting & Nightlife"
+
+
+class DifficultyLevel(models.TextChoices):
+    EASY = "EASY", "Easy (Suitable for all ages & families)"
+    MODERATE = "MODERATE", "Moderate (Requires basic fitness)"
+    CHALLENGING = "CHALLENGING", "Challenging (Steep terrain, high stamina)"
+    EXTREME = "EXTREME", "Extreme (Technical gear / high altitude)"
+
+
+class GoService(BaseService):
+    category = models.CharField(max_length=30, choices=GoCategory.choices) # 👈 Dropdown
+    
+    # Timing & Group Sizes
+    duration_hours = models.DecimalField(
+        max_digits=5, 
+        decimal_places=1, 
+        help_text="Duration in hours (e.g. 4.5 for half day, 8.0 for full day)"
+    )
+    min_group_size = models.PositiveIntegerField(default=1)
+    max_group_size = models.PositiveIntegerField(null=True, blank=True, help_text="Leave blank if unlimited")
+
+    # Hike / Outdoor Specifics (Nullable if museum/entry ticket)
+    difficulty = models.CharField(
+        max_length=20, 
+        choices=DifficultyLevel.choices, 
+        default=DifficultyLevel.EASY,
+        null=True, blank=True
+    ) # 👈 Dropdown
+    distance_km = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, help_text="Trail length in KM")
+
+    # Inclusions & Age Limits
+    is_guide_included = models.BooleanField(default=True)
+    includes_gear = models.BooleanField(default=False)
+    includes_meals_snacks = models.BooleanField(default=False)
+    min_age = models.PositiveIntegerField(default=0, help_text="0 means all ages are welcome")
+
+    # Detailed Checklist Items
+    included_items = models.TextField(
+        blank=True, 
+        null=True, 
+        help_text="List items included (e.g. Park entrance fees, Bottled water, First aid)"
+    )
+    requirements = models.TextField(
+        blank=True, 
+        null=True, 
+        help_text="What guests should bring (e.g. Hiking boots, Rain jacket, Passport)"
+    )
+
+    class Meta:
+        db_table = "go_services"

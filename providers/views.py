@@ -15,8 +15,12 @@ from .serializers import ProviderFullDetailsSerializer, OrganizationMemberSerial
 
 
 import logging
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 logger = logging.getLogger(__name__)
+
 
 class ProviderMeDetailsView(APIView):
     """
@@ -25,9 +29,10 @@ class ProviderMeDetailsView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def _get_provider_queryset(self, user_profile):
-        """Helper to fetch optimized provider profile."""
+        """Helper to fetch optimized provider profile including parent organization."""
         return ProviderProfile.objects.select_related(
-            'kyc_data'
+            'kyc_data',
+            'organization'  # 👈 Prevents extra N+1 queries for organization details
         ).prefetch_related(
             'kyc_data__documents',
             'payout_methods'
@@ -57,25 +62,16 @@ class ProviderMeDetailsView(APIView):
 
         provider = self._get_provider_queryset(user_profile)
 
-        # DEBUG PRINTS
-        print("\n--- INCOMING REQUEST DATA ---")
-        print(request.data)
-        print("-----------------------------\n")
-
         serializer = ProviderFullDetailsSerializer(
             provider, 
             data=request.data, 
-            partial=True
+            partial=True,
+            context={'request': request}
         )
 
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
-
-        # DEBUG PRINTS FOR VALIDATION ERRORS
-        print("\n--- SERIALIZER ERRORS ---")
-        print(serializer.errors)
-        print("-------------------------\n")
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -293,106 +289,13 @@ class SendProviderInviteView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-
-
-class AcceptProviderInviteView(APIView):
-    authentication_classes = [FirebaseAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
-
-    # ... rest of your view implementation ...
-
-
-class DeclineProviderInviteView(APIView):
-    authentication_classes = [FirebaseAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
-
-    # ... rest of your view implementation ...
-
-
-class OrganizationMembersListView(APIView):
-    authentication_classes = [FirebaseAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
-
-    # ... rest of your view implementation ...
-# class SendProviderInviteView(APIView):
-
-#     authentication_classes = [FirebaseAuthentication]
-#     permission_classes = [permissions.IsAuthenticated]
-
-#     def post(self, request):
-#         invitee_id = request.data.get("invitee_id")
-#         org_provider = getattr(request.user.profile, "provider_profile", None)
-
-#         if not org_provider:
-#             return Response(
-#                 {"error": "Only valid provider accounts can send invitations."},
-#                 status=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         if not invitee_id:
-#             return Response(
-#                 {"error": "invitee_id is required."},
-#                 status=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         # Prevent self-invitation
-#         if str(org_provider.id) == str(invitee_id):
-#             return Response(
-#                 {"error": "You cannot send an invitation to yourself."},
-#                 status=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         try:
-#             invitee = ProviderProfile.objects.select_related(
-#                 "user_profile__user"
-#             ).get(id=invitee_id, status=ProviderStatus.ACTIVE)
-#         except ProviderProfile.DoesNotExist:
-#             return Response(
-#                 {"error": "Verified provider not found."},
-#                 status=status.HTTP_404_NOT_FOUND,
-#             )
-
-#         if invitee.organization is not None:
-#             return Response(
-#                 {"error": "Provider is already attached to an organization."},
-#                 status=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         invitation, created = OrganizationInvitation.objects.update_or_create(
-#             organization=org_provider,
-#             invitee=invitee,
-#             defaults={"status": OrganizationInvitationStatus.PENDING},
-#         )
-
-#         # --- Dispatch Notification ---
-#         recipient_user = invitee.user_profile.user
-#         send_notification(
-#             recipient=recipient_user,
-#             title="New Organization Invitation",
-#             message=f"{org_provider.business_name} invited you to join their organization team.",
-#             notification_type=NotificationType.TEAM_INVITATION,
-#             metadata={
-#                 "invitation_id": str(invitation.id),
-#                 "organization_id": str(org_provider.id),
-#                 "organization_name": org_provider.business_name,
-#             },
-#         )
-
-#         return Response(
-#             {
-#                 "message": "Invitation sent successfully.",
-#                 "invitation_id": str(invitation.id),
-#             },
-#             status=status.HTTP_201_CREATED,
-#         )
-
-
 from django.db import transaction
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from notifications.models import NotificationType
+from api.authentication import FirebaseAuthentication
+from notifications.models import Notification, NotificationType
 from notifications.utils import send_notification
 from users.models import ProviderProfile
 from .models import OrganizationInvitation, OrganizationInvitationStatus
@@ -436,13 +339,20 @@ class AcceptProviderInviteView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Execute membership assignment and invitation update atomically
+        # Execute membership assignment, invitation update, and notification state sync atomically
         with transaction.atomic():
             invitation.status = OrganizationInvitationStatus.ACCEPTED
             invitation.save(update_fields=["status"])
 
             invitee_provider.organization = invitation.organization
             invitee_provider.save(update_fields=["organization"])
+
+            # Mark recipient's invitation notification as read
+            Notification.objects.filter(
+                recipient=request.user,
+                notification_type=NotificationType.TEAM_INVITATION,
+                metadata__invitation_id=str(invitation.id),
+            ).update(is_read=True)
 
         # --- Dispatch Notification to the Organization Owner ---
         org_owner_user = invitation.organization.user_profile.user
@@ -462,15 +372,6 @@ class AcceptProviderInviteView(APIView):
             {"message": "Invitation accepted successfully."},
             status=status.HTTP_200_OK,
         )
-
-
-from rest_framework import permissions, status
-from rest_framework.response import Response
-from rest_framework.views import APIView
-
-from notifications.models import NotificationType
-from notifications.utils import send_notification
-from .models import OrganizationInvitation, OrganizationInvitationStatus
 
 
 class DeclineProviderInviteView(APIView):
@@ -504,9 +405,17 @@ class DeclineProviderInviteView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Update status to DECLINED
-        invitation.status = OrganizationInvitationStatus.DECLINED
-        invitation.save(update_fields=["status"])
+        # Execute invitation update and notification state sync atomically
+        with transaction.atomic():
+            invitation.status = OrganizationInvitationStatus.REJECTED
+            invitation.save(update_fields=["status"])
+
+            # Mark recipient's invitation notification as read
+            Notification.objects.filter(
+                recipient=request.user,
+                notification_type=NotificationType.TEAM_INVITATION,
+                metadata__invitation_id=str(invitation.id),
+            ).update(is_read=True)
 
         # --- Dispatch Notification to the Organization Owner ---
         org_owner_user = invitation.organization.user_profile.user
@@ -526,7 +435,6 @@ class DeclineProviderInviteView(APIView):
             {"message": "Invitation declined successfully."},
             status=status.HTTP_200_OK,
         )
-
     
 
 class OrganizationMembersListView(APIView):
@@ -549,3 +457,112 @@ class OrganizationMembersListView(APIView):
 
         serializer = OrganizationMemberSerializer(members, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+
+class LeaveOrganizationView(APIView):
+    """Allows an attached provider to leave their current organization."""
+    authentication_classes = [FirebaseAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        member_provider = getattr(request.user.profile, "provider_profile", None)
+
+        if not member_provider:
+            return Response(
+                {"error": "User does not have an active provider profile."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        org_provider = member_provider.organization
+        if not org_provider:
+            return Response(
+                {"error": "You are not currently a member of any organization."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            # Detach the provider from the organization
+            member_provider.organization = None
+            member_provider.save(update_fields=["organization"])
+
+            # Mark accepted invitation as REVOKED (do not delete)
+            OrganizationInvitation.objects.filter(
+                organization=org_provider,
+                invitee=member_provider,
+                status=OrganizationInvitationStatus.ACCEPTED,
+            ).update(status=OrganizationInvitationStatus.REVOKED)
+
+        # --- Notify Organization Owner (Informational alert, not an invitation) ---
+        org_owner_user = org_provider.user_profile.user
+        send_notification(
+            recipient=org_owner_user,
+            title="Member Left Organization",
+            message=f"{member_provider.business_name} has left your organization team.",
+            notification_type=NotificationType.SYSTEM,  # 👈 Changed from TEAM_INVITATION
+            metadata={
+                "member_id": str(member_provider.id),
+                "member_name": member_provider.business_name,
+            },
+        )
+
+        return Response(
+            {"message": "Successfully left the organization."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class RemoveOrganizationMemberView(APIView):
+    """Allows an organization owner to kick/remove a member from their team."""
+    authentication_classes = [FirebaseAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, member_id):
+        org_provider = getattr(request.user.profile, "provider_profile", None)
+
+        if not org_provider:
+            return Response(
+                {"error": "Only valid organization accounts can remove members."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Retrieve the member ensuring they are currently attached to this organization
+        try:
+            member_provider = ProviderProfile.objects.select_related(
+                "user_profile__user"
+            ).get(id=member_id, organization=org_provider)
+        except ProviderProfile.DoesNotExist:
+            return Response(
+                {"error": "Provider member not found in your organization."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        with transaction.atomic():
+            # Detach provider from organization
+            member_provider.organization = None
+            member_provider.save(update_fields=["organization"])
+
+            # Mark accepted invitation as REVOKED (do not delete)
+            OrganizationInvitation.objects.filter(
+                organization=org_provider,
+                invitee=member_provider,
+                status=OrganizationInvitationStatus.ACCEPTED,
+            ).update(status=OrganizationInvitationStatus.REVOKED)
+
+        # --- Notify the Removed Member (Informational alert) ---
+        removed_user = member_provider.user_profile.user
+        send_notification(
+            recipient=removed_user,
+            title="Removed from Organization",
+            message=f"You have been removed from {org_provider.business_name}.",
+            notification_type=NotificationType.SYSTEM,  # 👈 Changed from TEAM_INVITATION
+            metadata={
+                "organization_id": str(org_provider.id),
+                "organization_name": org_provider.business_name,
+            },
+        )
+
+        return Response(
+            {"message": f"{member_provider.business_name} removed from organization."},
+            status=status.HTTP_200_OK,
+        )
