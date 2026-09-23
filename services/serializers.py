@@ -1,0 +1,176 @@
+from rest_framework import serializers
+from .models import StayService, RideService, GoService, ServiceStatus, Currency
+from django.contrib.contenttypes.models import ContentType
+from .models import ServiceMedia
+
+
+class BaseServiceSerializer(serializers.ModelSerializer):
+    organization_name = serializers.CharField(source="organization.company_name", read_only=True)
+    media = serializers.SerializerMethodSerializer()
+
+    class Meta:
+        fields = [
+            "id",
+            "organization",
+            "organization_name",
+            "title",
+            "tagline",
+            "description",
+            "physical_address",
+            "city_county",
+            "country",
+            "latitude",
+            "longitude",
+            "base_price",
+            "currency",
+            "status",
+            "is_featured",
+            "media",  # 👈 Gallery list added to read payload
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "organization", "created_at", "updated_at"]
+
+    def get_media(self, obj):
+        content_type = ContentType.objects.get_for_model(obj)
+        media_qs = ServiceMedia.objects.filter(content_type=content_type, object_id=obj.id)
+        return ServiceMediaSerializer(media_qs, many=True, context=self.context).data
+
+class StayServiceSerializer(BaseServiceSerializer):
+    class Meta(BaseServiceSerializer.Meta):
+        model = StayService
+        fields = BaseServiceSerializer.Meta.fields + [
+            "category",
+            "accommodation_type",
+            "max_guests",
+            "bedrooms",
+            "beds",
+            "bathrooms",
+            "check_in_time",
+            "check_out_time",
+            "has_wifi",
+            "has_swimming_pool",
+            "has_air_con",
+            "has_parking",
+            "has_backup_generator",
+            "is_pet_friendly",
+            "has_kitchen",
+            "house_rules",
+            "cancellation_policy",
+        ]
+
+
+class RideServiceSerializer(BaseServiceSerializer):
+    class Meta(BaseServiceSerializer.Meta):
+        model = RideService
+        fields = BaseServiceSerializer.Meta.fields + [
+            "category",
+            "vehicle_type",
+            "vehicle_make",
+            "vehicle_model",
+            "registration_number",
+            "registration_year",
+            "transmission",
+            "fuel_type",
+            "passenger_capacity",
+            "luggage_capacity",
+            "is_4x4",
+            "has_pop_up_roof",
+            "has_air_con",
+            "has_roof_rack",
+            "is_driver_included",
+            "assigned_driver",
+            "requires_deposit",
+            "security_deposit_amount",
+            "min_driver_age",
+        ]
+
+    def validate(self, attrs):
+        # Validate self-drive vs chauffeur rules
+        is_driver_included = attrs.get("is_driver_included", getattr(self.instance, "is_driver_included", False))
+        requires_deposit = attrs.get("requires_deposit", getattr(self.instance, "requires_deposit", False))
+        deposit_amount = attrs.get("security_deposit_amount", getattr(self.instance, "security_deposit_amount", None))
+
+        if not is_driver_included and requires_deposit and not deposit_amount:
+            raise serializers.ValidationError({
+                "security_deposit_amount": "Deposit amount is required when self-drive requires a deposit."
+            })
+        return attrs
+
+
+class GoServiceSerializer(BaseServiceSerializer):
+    class Meta(BaseServiceSerializer.Meta):
+        model = GoService
+        fields = BaseServiceSerializer.Meta.fields + [
+            "category",
+            "duration_hours",
+            "min_group_size",
+            "max_group_size",
+            "difficulty",
+            "distance_km",
+            "is_guide_included",
+            "includes_gear",
+            "includes_meals_snacks",
+            "min_age",
+            "included_items",
+            "requirements",
+        ]
+
+
+class ServiceMediaSerializer(serializers.ModelSerializer):
+    # Field to specify which service type we are attaching media to ('stay', 'ride', 'go')
+    service_type = serializers.ChoiceField(
+        choices=["stay", "ride", "go"], 
+        write_only=True, 
+        required=True
+    )
+    service_id = serializers.UUIDField(write_only=True, required=True)
+
+    class Meta:
+        model = ServiceMedia
+        fields = [
+            "id",
+            "service_type",
+            "service_id",
+            "media_type",
+            "file",
+            "caption",
+            "is_cover",
+            "display_order",
+            "created_at",
+        ]
+        read_only_fields = ["id", "media_type", "created_at"]
+
+    def validate(self, attrs):
+        service_type = attrs.get("service_type")
+        service_id = attrs.get("service_id")
+
+        # Map string service_type to model class
+        model_map = {
+            "stay": StayService,
+            "ride": RideService,
+            "go": GoService,
+        }
+        model_cls = model_map.get(service_type)
+
+        try:
+            service_obj = model_cls.objects.get(id=service_id)
+        except model_cls.DoesNotExist:
+            raise serializers.ValidationError({"service_id": f"{service_type.capitalize()}Service with this ID does not exist."})
+
+        # Store validated service object in attrs for perform_create
+        attrs["service_obj"] = service_obj
+        return attrs
+
+    def create(self, validated_data):
+        service_obj = validated_data.pop("service_obj")
+        validated_data.pop("service_type")
+        validated_data.pop("service_id")
+
+        content_type = ContentType.objects.get_for_model(service_obj)
+        
+        return ServiceMedia.objects.create(
+            content_type=content_type,
+            object_id=service_obj.id,
+            **validated_data
+        )

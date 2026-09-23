@@ -30,7 +30,7 @@ class BaseService(models.Model):
     
     # 🏢 Ownership (Organization / Primary Provider)
     organization = models.ForeignKey(
-        "providers.ProviderProfile",
+        "users.ProviderProfile",
         on_delete=models.CASCADE,
         related_name="%(class)s_services",
         help_text="The parent provider/organization offering this service."
@@ -183,7 +183,7 @@ class RideService(BaseService):
     # Operation Mode & Driver Assignment
     is_driver_included = models.BooleanField(default=False, help_text="True for Chauffeur/Transfer, False for Self-Drive")
     assigned_driver = models.ForeignKey(
-        "providers.ProviderProfile",
+        "users.ProviderProfile",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -260,3 +260,66 @@ class GoService(BaseService):
 
     class Meta:
         db_table = "go_services"
+
+
+import uuid
+from django.db import models
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
+from django.core.validators import FileExtensionValidator
+
+
+class MediaType(models.TextChoices):
+    IMAGE = "IMAGE", "Image"
+    VIDEO = "VIDEO", "Video"
+
+
+class ServiceMedia(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    # Generic relation to target StayService, RideService, or GoService
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.UUIDField()
+    content_object = GenericForeignKey("content_type", "object_id")
+
+    # Media Details
+    media_type = models.CharField(max_length=10, choices=MediaType.choices, default=MediaType.IMAGE)
+    file = models.FileField(
+        upload_to="services/media/%Y/%m/",
+        validators=[
+            FileExtensionValidator(
+                allowed_extensions=["jpg", "jpeg", "png", "webp", "mp4", "mov", "avi"]
+            )
+        ]
+    )
+    caption = models.CharField(max_length=255, blank=True, null=True)
+    is_cover = models.BooleanField(default=False, help_text="Set to true for the primary thumbnail image.")
+    display_order = models.PositiveIntegerField(default=0, help_text="Order in which media appears in gallery.")
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "service_media"
+        ordering = ["display_order", "-is_cover", "-created_at"]
+        indexes = [
+            models.Index(fields=["content_type", "object_id"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        # Auto-detect media type if not set
+        if self.file:
+            ext = self.file.name.split('.')[-1].lower()
+            if ext in ["mp4", "mov", "avi"]:
+                self.media_type = MediaType.VIDEO
+            else:
+                self.media_type = MediaType.IMAGE
+
+        # Ensure only one cover media exists per service instance
+        if self.is_cover:
+            ServiceMedia.objects.filter(
+                content_type=self.content_type,
+                object_id=self.object_id,
+                is_cover=True
+            ).exclude(id=self.id).update(is_cover=False)
+
+        super().save(*args, **kwargs)
