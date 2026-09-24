@@ -218,10 +218,9 @@ class DifficultyLevel(models.TextChoices):
     CHALLENGING = "CHALLENGING", "Challenging (Steep terrain, high stamina)"
     EXTREME = "EXTREME", "Extreme (Technical gear / high altitude)"
 
-
 class GoService(BaseService):
-    category = models.CharField(max_length=30, choices=GoCategory.choices) # 👈 Dropdown
-    
+    category = models.CharField(max_length=30, choices=GoCategory.choices)
+
     # Timing & Group Sizes
     duration_hours = models.DecimalField(
         max_digits=5, 
@@ -237,11 +236,21 @@ class GoService(BaseService):
         choices=DifficultyLevel.choices, 
         default=DifficultyLevel.EASY,
         null=True, blank=True
-    ) # 👈 Dropdown
+    )
     distance_km = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True, help_text="Trail length in KM")
 
-    # Inclusions & Age Limits
+    # Inclusions & Guide Assignment
     is_guide_included = models.BooleanField(default=True)
+    assigned_guide = models.ForeignKey(
+        "users.ProviderProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_experiences",
+        help_text="If a guide is included, select an active guide/tour member profile under the organization."
+    )
+
+    # Inclusions & Age Limits
     includes_gear = models.BooleanField(default=False)
     includes_meals_snacks = models.BooleanField(default=False)
     min_age = models.PositiveIntegerField(default=0, help_text="0 means all ages are welcome")
@@ -260,7 +269,6 @@ class GoService(BaseService):
 
     class Meta:
         db_table = "go_services"
-
 
 import uuid
 from django.db import models

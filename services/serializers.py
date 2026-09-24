@@ -4,9 +4,15 @@ from django.contrib.contenttypes.models import ContentType
 from .models import ServiceMedia
 
 
+from decimal import Decimal, ROUND_HALF_UP
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import serializers
+from .models import ServiceMedia
+
+
 class BaseServiceSerializer(serializers.ModelSerializer):
     organization_name = serializers.CharField(source="organization.company_name", read_only=True)
-    media = serializers.SerializerMethodSerializer()
+    media = serializers.SerializerMethodField()
 
     class Meta:
         fields = [
@@ -25,17 +31,30 @@ class BaseServiceSerializer(serializers.ModelSerializer):
             "currency",
             "status",
             "is_featured",
-            "media",  # 👈 Gallery list added to read payload
+            "media",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "organization", "created_at", "updated_at"]
+
+    def validate_latitude(self, value):
+        if value is not None:
+            # Safely quantize floating-point values to max 6 decimal places (e.g. -1.319167)
+            return Decimal(str(value)).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+        return value
+
+    def validate_longitude(self, value):
+        if value is not None:
+            # Safely quantize floating-point values to max 6 decimal places (e.g. 36.927500)
+            return Decimal(str(value)).quantize(Decimal('0.000001'), rounding=ROUND_HALF_UP)
+        return value
 
     def get_media(self, obj):
         content_type = ContentType.objects.get_for_model(obj)
         media_qs = ServiceMedia.objects.filter(content_type=content_type, object_id=obj.id)
         return ServiceMediaSerializer(media_qs, many=True, context=self.context).data
 
+        
 class StayServiceSerializer(BaseServiceSerializer):
     class Meta(BaseServiceSerializer.Meta):
         model = StayService
@@ -109,6 +128,7 @@ class GoServiceSerializer(BaseServiceSerializer):
             "difficulty",
             "distance_km",
             "is_guide_included",
+            "assigned_guide",
             "includes_gear",
             "includes_meals_snacks",
             "min_age",
@@ -116,7 +136,17 @@ class GoServiceSerializer(BaseServiceSerializer):
             "requirements",
         ]
 
+    def validate(self, attrs):
+        is_guide_included = attrs.get("is_guide_included", getattr(self.instance, "is_guide_included", True))
+        assigned_guide = attrs.get("assigned_guide", getattr(self.instance, "assigned_guide", None))
 
+        # Clear assigned_guide if is_guide_included is explicitly toggled off
+        if not is_guide_included and assigned_guide is not None:
+            attrs["assigned_guide"] = None
+
+        return attrs
+
+        
 class ServiceMediaSerializer(serializers.ModelSerializer):
     # Field to specify which service type we are attaching media to ('stay', 'ride', 'go')
     service_type = serializers.ChoiceField(

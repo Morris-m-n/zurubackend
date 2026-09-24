@@ -5,24 +5,90 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from .models import StayService, RideService, GoService
 from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+from rest_framework import serializers
+
+import logging
+from rest_framework import viewsets, permissions, serializers
+from .models import StayService, RideService, GoService
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
+
+
+import logging
+from rest_framework import viewsets, permissions, serializers
+from .models import StayService, RideService, GoService
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
+
+import logging
+import json
+from rest_framework import viewsets, permissions, serializers
+from .models import StayService, RideService, GoService
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class BaseServiceViewSet(viewsets.ModelViewSet):
     """Base ViewSet enforcing provider ownership upon creation."""
     permission_classes = [permissions.IsAuthenticated]
 
+    def _get_provider_profile(self, user):
+        """Direct attribute traversal with fallback for related_name variations."""
+        if not user or not user.is_authenticated:
+            return None
+        
+        # Try user.user_profile then fallback to user.profile
+        user_prof = getattr(user, "user_profile", None) or getattr(user, "profile", None)
+        if user_prof and hasattr(user_prof, "provider_profile"):
+            return user_prof.provider_profile
+        
+        return None
+
+    def create(self, request, *args, **kwargs):
+        # 🔍 LOG RAW FRONTEND PAYLOAD
+        print("\n================ [INCOMING PAYLOAD FROM FRONTEND] ================")
+        print(f"User: {request.user} (ID: {request.user.id})")
+        print(f"Headers Content-Type: {request.content_type}")
+        print("Data Payload:")
+        print(json.dumps(request.data, indent=2, default=str))
+        print("==================================================================\n")
+
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            # 🔍 LOG SERIALIZER VALIDATION ERRORS
+            print("\n❌ [SERIALIZER VALIDATION FAILED]")
+            print(json.dumps(serializer.errors, indent=2, default=str))
+            print("==================================================================\n")
+            return super().create(request, *args, **kwargs)
+
+        return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
-        # Automatically attach the provider profile of the logged-in user
-        provider_profile = getattr(self.request.user, "provider_profile", None)
+        user = self.request.user
+        provider_profile = self._get_provider_profile(user)
+
         if not provider_profile:
-            raise serializers.ValidationError({"detail": "User is not registered as a service provider."})
-        serializer.save(organization=provider_profile)
+            logger.warning(f"[REJECTED] User {user.id} ({user.email}) lacks an active ProviderProfile.")
+            raise serializers.ValidationError({
+                "detail": "User is not registered as a service provider."
+            })
+
+        # Resolve primary organization (defaults to own profile if primary owner)
+        effective_org = provider_profile.organization or provider_profile
+
+        print(f"✅ [APPROVED] Registering for Org: {effective_org.business_name} ({effective_org.id})")
+        serializer.save(organization=effective_org)
 
     def get_queryset(self):
-        # Filter services to only show those belonging to the authenticated provider
-        user = self.request.user
-        if hasattr(user, "provider_profile"):
-            return self.model.objects.filter(organization=user.provider_profile)
+        provider_profile = self._get_provider_profile(self.request.user)
+
+        if provider_profile:
+            effective_org = provider_profile.organization or provider_profile
+            return self.model.objects.filter(organization=effective_org)
+
         return self.model.objects.none()
 
 
@@ -43,7 +109,7 @@ class GoServiceViewSet(BaseServiceViewSet):
     queryset = GoService.objects.all()
     serializer_class = GoServiceSerializer
 
-
+    
 from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
