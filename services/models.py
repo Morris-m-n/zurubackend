@@ -22,6 +22,23 @@ class Currency(models.TextChoices):
     EUR = "EUR", "Euro (€)"
 
 
+class RateUnit(models.TextChoices):
+    # Ride Services
+    PER_HOUR = "PER_HOUR", "Per Hour"
+    PER_DAY = "PER_DAY", "Per Day"
+    PER_KM = "PER_KM", "Per Kilometer"
+    FLAT_RATE = "FLAT_RATE", "Flat Rate (Fixed Distance/Transfer)"
+
+    # Stay Services
+    PER_NIGHT = "PER_NIGHT", "Per Night"
+    PER_WEEK = "PER_WEEK", "Per Week"
+    PER_MONTH = "PER_MONTH", "Per Month"
+
+    # Go Experiences
+    PER_PERSON = "PER_PERSON", "Per Person (Ticket)"
+    PER_GROUP = "PER_GROUP", "Per Group / Flat Tour Fee"
+
+
 # ==========================================
 # 1. ABSTRACT BASE MODEL
 # ==========================================
@@ -67,6 +84,13 @@ class BaseService(models.Model):
     # 🕒 Audit Timestamps
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    rate_unit = models.CharField(
+        max_length=20,
+        choices=RateUnit.choices,
+        default=RateUnit.PER_DAY,
+        help_text="Pricing model/unit for billing calculations."
+    )
 
     class Meta:
         abstract = True

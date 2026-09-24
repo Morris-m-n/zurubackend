@@ -28,6 +28,7 @@ class BaseServiceSerializer(serializers.ModelSerializer):
             "latitude",
             "longitude",
             "base_price",
+            "rate_unit", # 👈 Added rate_unit to serializer
             "currency",
             "status",
             "is_featured",
@@ -54,7 +55,7 @@ class BaseServiceSerializer(serializers.ModelSerializer):
         media_qs = ServiceMedia.objects.filter(content_type=content_type, object_id=obj.id)
         return ServiceMediaSerializer(media_qs, many=True, context=self.context).data
 
-        
+
 class StayServiceSerializer(BaseServiceSerializer):
     class Meta(BaseServiceSerializer.Meta):
         model = StayService
