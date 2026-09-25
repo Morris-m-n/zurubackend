@@ -1,0 +1,309 @@
+{% extends "admin_portal/base.html" %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+    
+    <!-- Page Header -->
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-gray-200 pb-5">
+        <div>
+            <h1 class="text-2xl font-bold tracking-tight text-gray-900">Service Management</h1>
+            <p class="mt-1 text-sm text-gray-500">Review, inspect, and approve host listings across Stay, Ride, and Go categories.</p>
+        </div>
+    </div>
+
+    <!-- Filter Pills / Tabs -->
+    <nav class="flex flex-wrap gap-2 p-1.5 bg-gray-100 rounded-xl max-w-max border border-gray-200/80">
+        <a href="{% url 'admin_portal:services_list' %}?status={{ ServiceStatus.PENDING_APPROVAL }}"
+           class="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-150 {% if selected_status == ServiceStatus.PENDING_APPROVAL %}bg-white text-gray-900 shadow-sm border border-gray-200{% else %}text-gray-600 hover:text-gray-900 hover:bg-white/50{% endif %}">
+            <span>⏳ Pending Approval</span>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
+                {{ counts.pending }}
+            </span>
+        </a>
+
+        <a href="{% url 'admin_portal:services_list' %}?status={{ ServiceStatus.APPROVED }}"
+           class="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-150 {% if selected_status == ServiceStatus.APPROVED %}bg-white text-gray-900 shadow-sm border border-gray-200{% else %}text-gray-600 hover:text-gray-900 hover:bg-white/50{% endif %}">
+            <span>✅ Approved</span>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                {{ counts.approved }}
+            </span>
+        </a>
+
+        <a href="{% url 'admin_portal:services_list' %}?status={{ ServiceStatus.REJECTED }}"
+           class="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-150 {% if selected_status == ServiceStatus.REJECTED %}bg-white text-gray-900 shadow-sm border border-gray-200{% else %}text-gray-600 hover:text-gray-900 hover:bg-white/50{% endif %}">
+            <span>❌ Rejected</span>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">
+                {{ counts.rejected }}
+            </span>
+        </a>
+
+        <a href="{% url 'admin_portal:services_list' %}?status={{ ServiceStatus.DRAFT }}"
+           class="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-150 {% if selected_status == ServiceStatus.DRAFT %}bg-white text-gray-900 shadow-sm border border-gray-200{% else %}text-gray-600 hover:text-gray-900 hover:bg-white/50{% endif %}">
+            <span>📝 Drafts / Inactive</span>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-200 text-gray-700">
+                {{ counts.draft_inactive }}
+            </span>
+        </a>
+
+        <a href="{% url 'admin_portal:services_list' %}?status=ALL"
+           class="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-150 {% if selected_status == 'ALL' %}bg-white text-gray-900 shadow-sm border border-gray-200{% else %}text-gray-600 hover:text-gray-900 hover:bg-white/50{% endif %}">
+            <span>🌐 All Services</span>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-gray-900 text-white">
+                {{ counts.all }}
+            </span>
+        </a>
+    </nav>
+
+    <!-- Empty State -->
+    {% if not stays and not rides and not gos %}
+    <div class="text-center py-16 bg-white rounded-2xl border border-dashed border-gray-300">
+        <div class="inline-flex items-center justify-center w-12 h-12 rounded-full bg-gray-100 text-gray-500 mb-3 text-xl">
+            📂
+        </div>
+        <h3 class="text-base font-semibold text-gray-900">No services found</h3>
+        <p class="mt-1 text-sm text-gray-500">There are currently no listings matching this filter category.</p>
+    </div>
+    {% endif %}
+
+    <!-- Stay Services Table Card -->
+    {% if stays %}
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div class="px-6 py-4 border-b border-gray-200 bg-gray-50/50 flex items-center justify-between">
+            <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                <span>🏨</span> Stay Services
+            </h2>
+            <span class="text-xs font-medium text-gray-500 bg-gray-200/60 px-2.5 py-1 rounded-full">
+                {{ stays|length }} {{ stays|length|pluralize:"item,items" }}
+            </span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm text-gray-600">
+                <thead class="bg-gray-50 text-xs text-gray-400 uppercase tracking-wider font-semibold border-b border-gray-100">
+                    <tr>
+                        <th class="px-6 py-3.5">Listing / Provider</th>
+                        <th class="px-6 py-3.5">Location</th>
+                        <th class="px-6 py-3.5">Price</th>
+                        <th class="px-6 py-3.5">Status</th>
+                        <th class="px-6 py-3.5">Submitted</th>
+                        <th class="px-6 py-3.5 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for stay in stays %}
+                    <tr class="hover:bg-amber-50/30 transition-colors cursor-pointer group" onclick="window.location='{% url 'admin_portal:service_detail' 'stay' stay.id %}';">
+                        <td class="px-6 py-4">
+                            <a href="{% url 'admin_portal:service_detail' 'stay' stay.id %}" class="font-bold text-gray-900 group-hover:text-amber-600 transition-colors block">
+                                {{ stay.title }}
+                            </a>
+                            <span class="text-xs text-gray-400 block mt-0.5">Org: {{ stay.organization.business_name }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-gray-700 font-medium">
+                            {{ stay.city_county }}, {{ stay.country }}
+                        </td>
+                        <td class="px-6 py-4">
+                            <span class="font-bold text-gray-900">{{ stay.currency }} {{ stay.base_price }}</span>
+                            <span class="text-xs text-gray-400 block">/ {{ stay.get_rate_unit_display }}</span>
+                        </td>
+                        <td class="px-6 py-4">
+                            {% if stay.status == ServiceStatus.PENDING_APPROVAL %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Pending</span>
+                            {% elif stay.status == ServiceStatus.APPROVED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Approved</span>
+                            {% elif stay.status == ServiceStatus.REJECTED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800 border border-rose-200">Rejected</span>
+                            {% else %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200">{{ stay.status }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="px-6 py-4 text-xs text-gray-500">
+                            {{ stay.created_at|date:"M d, Y" }}
+                            <span class="block text-gray-400">{{ stay.created_at|date:"H:i" }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-right space-x-2" onclick="event.stopPropagation();">
+                            <form action="{% url 'admin_portal:approve_service' 'stay' stay.id %}" method="POST" class="inline-flex items-center gap-1.5">
+                                {% csrf_token %}
+                                {% if stay.status != ServiceStatus.APPROVED %}
+                                <button type="submit" name="action" value="approve" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-sm">
+                                    Approve
+                                </button>
+                                {% endif %}
+                                {% if stay.status != ServiceStatus.REJECTED %}
+                                <button type="submit" name="action" value="reject" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors">
+                                    Reject
+                                </button>
+                                {% endif %}
+                                <a href="{% url 'admin_portal:service_detail' 'stay' stay.id %}" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors">
+                                    Inspect
+                                </a>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Ride Services Table Card -->
+    {% if rides %}
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div class="px-6 py-4 border-b border-gray-200 bg-gray-50/50 flex items-center justify-between">
+            <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                <span>🚗</span> Ride Services
+            </h2>
+            <span class="text-xs font-medium text-gray-500 bg-gray-200/60 px-2.5 py-1 rounded-full">
+                {{ rides|length }} {{ rides|length|pluralize:"item,items" }}
+            </span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm text-gray-600">
+                <thead class="bg-gray-50 text-xs text-gray-400 uppercase tracking-wider font-semibold border-b border-gray-100">
+                    <tr>
+                        <th class="px-6 py-3.5">Listing / Provider</th>
+                        <th class="px-6 py-3.5">Location</th>
+                        <th class="px-6 py-3.5">Price</th>
+                        <th class="px-6 py-3.5">Status</th>
+                        <th class="px-6 py-3.5">Submitted</th>
+                        <th class="px-6 py-3.5 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for ride in rides %}
+                    <tr class="hover:bg-amber-50/30 transition-colors cursor-pointer group" onclick="window.location='{% url 'admin_portal:service_detail' 'ride' ride.id %}';">
+                        <td class="px-6 py-4">
+                            <a href="{% url 'admin_portal:service_detail' 'ride' ride.id %}" class="font-bold text-gray-900 group-hover:text-amber-600 transition-colors block">
+                                {{ ride.title }}
+                            </a>
+                            <span class="text-xs text-gray-400 block mt-0.5">Org: {{ ride.organization.business_name }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-gray-700 font-medium">
+                            {{ ride.city_county }}, {{ ride.country }}
+                        </td>
+                        <td class="px-6 py-4">
+                            <span class="font-bold text-gray-900">{{ ride.currency }} {{ ride.base_price }}</span>
+                            <span class="text-xs text-gray-400 block">/ {{ ride.get_rate_unit_display }}</span>
+                        </td>
+                        <td class="px-6 py-4">
+                            {% if ride.status == ServiceStatus.PENDING_APPROVAL %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Pending</span>
+                            {% elif ride.status == ServiceStatus.APPROVED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Approved</span>
+                            {% elif ride.status == ServiceStatus.REJECTED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800 border border-rose-200">Rejected</span>
+                            {% else %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200">{{ ride.status }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="px-6 py-4 text-xs text-gray-500">
+                            {{ ride.created_at|date:"M d, Y" }}
+                            <span class="block text-gray-400">{{ ride.created_at|date:"H:i" }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-right space-x-2" onclick="event.stopPropagation();">
+                            <form action="{% url 'admin_portal:approve_service' 'ride' ride.id %}" method="POST" class="inline-flex items-center gap-1.5">
+                                {% csrf_token %}
+                                {% if ride.status != ServiceStatus.APPROVED %}
+                                <button type="submit" name="action" value="approve" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-sm">
+                                    Approve
+                                </button>
+                                {% endif %}
+                                {% if ride.status != ServiceStatus.REJECTED %}
+                                <button type="submit" name="action" value="reject" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors">
+                                    Reject
+                                </button>
+                                {% endif %}
+                                <a href="{% url 'admin_portal:service_detail' 'ride' ride.id %}" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors">
+                                    Inspect
+                                </a>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Go Services Table Card -->
+    {% if gos %}
+    <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div class="px-6 py-4 border-b border-gray-200 bg-gray-50/50 flex items-center justify-between">
+            <h2 class="text-base font-bold text-gray-900 flex items-center gap-2">
+                <span>🎟️</span> Go Experiences
+            </h2>
+            <span class="text-xs font-medium text-gray-500 bg-gray-200/60 px-2.5 py-1 rounded-full">
+                {{ gos|length }} {{ gos|length|pluralize:"item,items" }}
+            </span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-sm text-gray-600">
+                <thead class="bg-gray-50 text-xs text-gray-400 uppercase tracking-wider font-semibold border-b border-gray-100">
+                    <tr>
+                        <th class="px-6 py-3.5">Listing / Provider</th>
+                        <th class="px-6 py-3.5">Location</th>
+                        <th class="px-6 py-3.5">Price</th>
+                        <th class="px-6 py-3.5">Status</th>
+                        <th class="px-6 py-3.5">Submitted</th>
+                        <th class="px-6 py-3.5 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for go in gos %}
+                    <tr class="hover:bg-amber-50/30 transition-colors cursor-pointer group" onclick="window.location='{% url 'admin_portal:service_detail' 'go' go.id %}';">
+                        <td class="px-6 py-4">
+                            <a href="{% url 'admin_portal:service_detail' 'go' go.id %}" class="font-bold text-gray-900 group-hover:text-amber-600 transition-colors block">
+                                {{ go.title }}
+                            </a>
+                            <span class="text-xs text-gray-400 block mt-0.5">Org: {{ go.organization.business_name }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-gray-700 font-medium">
+                            {{ go.city_county }}, {{ go.country }}
+                        </td>
+                        <td class="px-6 py-4">
+                            <span class="font-bold text-gray-900">{{ go.currency }} {{ go.base_price }}</span>
+                            <span class="text-xs text-gray-400 block">/ {{ go.get_rate_unit_display }}</span>
+                        </td>
+                        <td class="px-6 py-4">
+                            {% if go.status == ServiceStatus.PENDING_APPROVAL %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 border border-amber-200">Pending</span>
+                            {% elif go.status == ServiceStatus.APPROVED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800 border border-emerald-200">Approved</span>
+                            {% elif go.status == ServiceStatus.REJECTED %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-rose-100 text-rose-800 border border-rose-200">Rejected</span>
+                            {% else %}
+                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700 border border-gray-200">{{ go.status }}</span>
+                            {% endif %}
+                        </td>
+                        <td class="px-6 py-4 text-xs text-gray-500">
+                            {{ go.created_at|date:"M d, Y" }}
+                            <span class="block text-gray-400">{{ go.created_at|date:"H:i" }}</span>
+                        </td>
+                        <td class="px-6 py-4 text-right space-x-2" onclick="event.stopPropagation();">
+                            <form action="{% url 'admin_portal:approve_service' 'go' go.id %}" method="POST" class="inline-flex items-center gap-1.5">
+                                {% csrf_token %}
+                                {% if go.status != ServiceStatus.APPROVED %}
+                                <button type="submit" name="action" value="approve" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-sm">
+                                    Approve
+                                </button>
+                                {% endif %}
+                                {% if go.status != ServiceStatus.REJECTED %}
+                                <button type="submit" name="action" value="reject" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors">
+                                    Reject
+                                </button>
+                                {% endif %}
+                                <a href="{% url 'admin_portal:service_detail' 'go' go.id %}" class="px-3 py-1.5 text-xs font-semibold rounded-lg text-gray-700 bg-gray-100 hover:bg-gray-200 transition-colors">
+                                    Inspect
+                                </a>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+</div>
+{% endblock %}

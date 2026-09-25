@@ -9,9 +9,9 @@ from django.contrib.contenttypes.models import ContentType
 from rest_framework import serializers
 from .models import ServiceMedia
 
-
 class BaseServiceSerializer(serializers.ModelSerializer):
-    organization_name = serializers.CharField(source="organization.company_name", read_only=True)
+    # Fixed field reference to match ProviderProfile.business_name
+    organization_name = serializers.CharField(source="organization.business_name", read_only=True)
     media = serializers.SerializerMethodField()
 
     class Meta:
@@ -28,7 +28,7 @@ class BaseServiceSerializer(serializers.ModelSerializer):
             "latitude",
             "longitude",
             "base_price",
-            "rate_unit", # 👈 Added rate_unit to serializer
+            "rate_unit",
             "currency",
             "status",
             "is_featured",
@@ -36,7 +36,7 @@ class BaseServiceSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "organization", "created_at", "updated_at"]
+        read_only_fields = ["id", "organization", "status", "created_at", "updated_at"]
 
     def validate_latitude(self, value):
         if value is not None:

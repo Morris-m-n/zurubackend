@@ -219,3 +219,106 @@ def review_document_view(request, doc_id):
             messages.warning(request, f"Document '{document.get_document_type_display()}' rejected.")
 
     return redirect('admin_portal:kyc_detail', provider_id=provider.id)
+
+
+from django.shortcuts import render, get_object_or_404, redirect
+from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib import messages
+from services.models import StayService, RideService, GoService, ServiceStatus
+
+
+MODEL_MAP = {
+    "stay": StayService,
+    "ride": RideService,
+    "go": GoService,
+}
+
+
+@staff_member_required
+def services_list(request):
+    """Lists services filtered by status tab (defaults to PENDING_APPROVAL)."""
+    selected_status = request.GET.get("status", ServiceStatus.PENDING_APPROVAL)
+    
+    # Query datasets based on status parameter (or 'ALL')
+    if selected_status == "ALL":
+        stays = StayService.objects.select_related("organization").all()
+        rides = RideService.objects.select_related("organization").all()
+        gos = GoService.objects.select_related("organization").all()
+    else:
+        stays = StayService.objects.filter(status=selected_status).select_related("organization")
+        rides = RideService.objects.filter(status=selected_status).select_related("organization")
+        gos = GoService.objects.filter(status=selected_status).select_related("organization")
+
+    # Counts for tab badges
+    counts = {
+        "pending": StayService.objects.filter(status=ServiceStatus.PENDING_APPROVAL).count() +
+                   RideService.objects.filter(status=ServiceStatus.PENDING_APPROVAL).count() +
+                   GoService.objects.filter(status=ServiceStatus.PENDING_APPROVAL).count(),
+        "approved": StayService.objects.filter(status=ServiceStatus.APPROVED).count() +
+                    RideService.objects.filter(status=ServiceStatus.APPROVED).count() +
+                    GoService.objects.filter(status=ServiceStatus.APPROVED).count(),
+        "rejected": StayService.objects.filter(status=ServiceStatus.REJECTED).count() +
+                    RideService.objects.filter(status=ServiceStatus.REJECTED).count() +
+                    GoService.objects.filter(status=ServiceStatus.REJECTED).count(),
+        "draft_inactive": StayService.objects.filter(status__in=[ServiceStatus.DRAFT, ServiceStatus.INACTIVE]).count() +
+                          RideService.objects.filter(status__in=[ServiceStatus.DRAFT, ServiceStatus.INACTIVE]).count() +
+                          GoService.objects.filter(status__in=[ServiceStatus.DRAFT, ServiceStatus.INACTIVE]).count(),
+        "all": StayService.objects.count() + RideService.objects.count() + GoService.objects.count(),
+    }
+
+    context = {
+        "stays": stays,
+        "rides": rides,
+        "gos": gos,
+        "selected_status": selected_status,
+        "counts": counts,
+        "ServiceStatus": ServiceStatus,
+    }
+    return render(request, "admin_portal/services_list.html", context)
+
+
+@staff_member_required
+def service_detail(request, service_type, pk):
+    """Detailed inspection view for a specific service."""
+    model = MODEL_MAP.get(service_type)
+    if not model:
+        messages.error(request, "Invalid service category.")
+        return redirect("admin_portal:services_list")
+
+    service = get_object_or_404(model.objects.select_related("organization"), pk=pk)
+
+    context = {
+        "service": service,
+        "service_type": service_type,
+        "ServiceStatus": ServiceStatus,
+    }
+    return render(request, "admin_portal/service_detail.html", context)
+
+
+@staff_member_required
+def approve_service(request, service_type, pk):
+    """Approves, rejects, or updates status for a specified service."""
+    model = MODEL_MAP.get(service_type)
+    if not model:
+        messages.error(request, "Invalid service category.")
+        return redirect("admin_portal:services_list")
+
+    service = get_object_or_404(model, pk=pk)
+
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if action == "approve":
+            service.status = ServiceStatus.APPROVED
+            messages.success(request, f"Service '{service.title}' has been approved and published.")
+        elif action == "reject":
+            service.status = ServiceStatus.REJECTED
+            messages.warning(request, f"Service '{service.title}' has been rejected.")
+        elif action == "suspend":
+            service.status = ServiceStatus.SUSPENDED
+            messages.info(request, f"Service '{service.title}' has been suspended.")
+
+        service.save()
+
+    # Redirect back to where the user came from or fallback to detail
+    next_url = request.POST.get("next") or request.META.get("HTTP_REFERER")
+    return redirect(next_url or "admin_portal:services_list")

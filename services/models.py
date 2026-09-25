@@ -11,10 +11,11 @@ from django.core.validators import MinValueValidator, MaxValueValidator
 # ==========================================
 class ServiceStatus(models.TextChoices):
     DRAFT = "DRAFT", "Draft"
-    ACTIVE = "ACTIVE", "Active"
+    PENDING_APPROVAL = "PENDING_APPROVAL", "Pending Approval"
+    APPROVED = "APPROVED", "Approved"
+    REJECTED = "REJECTED", "Rejected"
     INACTIVE = "INACTIVE", "Inactive"
     SUSPENDED = "SUSPENDED", "Suspended"
-
 
 class Currency(models.TextChoices):
     KES = "KES", "Kenyan Shilling (KES)"

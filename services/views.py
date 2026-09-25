@@ -31,20 +31,24 @@ from .serializers import StayServiceSerializer, RideServiceSerializer, GoService
 logger = logging.getLogger(__name__)
 
 
+import json
+import logging
+from rest_framework import viewsets, permissions, serializers
+from services.models import StayService, RideService, GoService, ServiceStatus
+from services.serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
+
+
 class BaseServiceViewSet(viewsets.ModelViewSet):
     """Base ViewSet enforcing provider ownership upon creation."""
     permission_classes = [permissions.IsAuthenticated]
 
     def _get_provider_profile(self, user):
-        """Direct attribute traversal with fallback for related_name variations."""
-        if not user or not user.is_authenticated:
-            return None
-        
-        # Try user.user_profile then fallback to user.profile
-        user_prof = getattr(user, "user_profile", None) or getattr(user, "profile", None)
-        if user_prof and hasattr(user_prof, "provider_profile"):
-            return user_prof.provider_profile
-        
+        """Direct traversal: User -> profile (UserProfile) -> provider_profile (ProviderProfile)"""
+        if user and user.is_authenticated and hasattr(user, "profile"):
+            if hasattr(user.profile, "provider_profile"):
+                return user.profile.provider_profile
         return None
 
     def create(self, request, *args, **kwargs):
@@ -80,7 +84,12 @@ class BaseServiceViewSet(viewsets.ModelViewSet):
         effective_org = provider_profile.organization or provider_profile
 
         print(f"✅ [APPROVED] Registering for Org: {effective_org.business_name} ({effective_org.id})")
-        serializer.save(organization=effective_org)
+        
+        # Force status to PENDING_APPROVAL upon provider creation
+        serializer.save(
+            organization=effective_org,
+            status=ServiceStatus.PENDING_APPROVAL
+        )
 
     def get_queryset(self):
         provider_profile = self._get_provider_profile(self.request.user)
@@ -90,7 +99,6 @@ class BaseServiceViewSet(viewsets.ModelViewSet):
             return self.model.objects.filter(organization=effective_org)
 
         return self.model.objects.none()
-
 
 class StayServiceViewSet(BaseServiceViewSet):
     model = StayService
@@ -143,3 +151,73 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
             raise permissions.PermissionDenied("You do not have permission to add media to this service.")
 
         serializer.save()
+
+
+
+
+
+
+
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+from rest_framework import status
+from django.db.models import Q
+from .models import StayService, RideService, GoService
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+
+class ProviderServicesSummaryView(APIView):
+    """
+    Fetches services for the authenticated provider based on organizational membership:
+    - Primary Organizations: Fetch all services owned by the organization.
+    - Member Providers: Fetch only services directly owned by them OR assigned to them as driver/guide.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _get_provider_profile(self, user):
+        """Direct attribute traversal via user.profile.provider_profile."""
+        if user and user.is_authenticated and hasattr(user, "profile"):
+            if hasattr(user.profile, "provider_profile"):
+                return user.profile.provider_profile
+        return None
+
+    def get(self, request):
+        provider_profile = self._get_provider_profile(request.user)
+        if not provider_profile:
+            return Response(
+                {"detail": "User is not a registered service provider."},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        # Determine effective parent organization vs member status
+        effective_org = provider_profile.organization or provider_profile
+        is_member = provider_profile.organization is not None
+
+        if is_member:
+            # Member account (e.g. John Tours): restrict to owned OR assigned listings
+            stays = StayService.objects.filter(organization=provider_profile)
+
+            rides = RideService.objects.filter(
+                Q(organization=provider_profile) | Q(assigned_driver=provider_profile)
+            )
+
+            gos = GoService.objects.filter(
+                Q(organization=provider_profile) | Q(assigned_guide=provider_profile)
+            )
+        else:
+            # Primary Organization (e.g. ABC Tours): fetch all organization listings
+            stays = StayService.objects.filter(organization=effective_org)
+            rides = RideService.objects.filter(organization=effective_org)
+            gos = GoService.objects.filter(organization=effective_org)
+
+        # Optimize queries with select_related for organization
+        stays = stays.select_related("organization")
+        rides = rides.select_related("organization", "assigned_driver")
+        gos = gos.select_related("organization", "assigned_guide")
+
+        return Response({
+            "stay_services": StayServiceSerializer(stays, many=True, context={'request': request}).data,
+            "ride_services": RideServiceSerializer(rides, many=True, context={'request': request}).data,
+            "go_services": GoServiceSerializer(gos, many=True, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)

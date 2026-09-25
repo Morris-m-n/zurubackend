@@ -1,0 +1,163 @@
+{% extends "admin_portal/base.html" %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+
+    <!-- Navigation Header -->
+    <div class="flex items-center justify-between">
+        <a href="{% url 'admin_portal:services_list' %}" 
+           class="inline-flex items-center text-xs font-semibold text-gray-500 hover:text-gray-900 transition-colors gap-1">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+            </svg>
+            Back to Services List
+        </a>
+    </div>
+
+    <!-- Main Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+
+        <!-- Left Column: Primary Content -->
+        <div class="lg:col-span-2 space-y-6">
+
+            <!-- Core Details Card -->
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden p-6 sm:p-8 space-y-6">
+                
+                <!-- Category & Title Header -->
+                <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b border-gray-100 pb-6">
+                    <div>
+                        <span class="inline-block px-2.5 py-1 rounded-md text-[11px] font-bold tracking-wider uppercase bg-amber-50 text-amber-800 border border-amber-200/80 mb-3">
+                            {{ service_type }} Service
+                        </span>
+                        <h1 class="text-2xl font-extrabold text-gray-900 tracking-tight">{{ service.title }}</h1>
+                        {% if service.tagline %}
+                            <p class="text-sm italic text-gray-500 mt-1">"{{ service.tagline }}"</p>
+                        {% endif %}
+                    </div>
+
+                    <!-- Status Pill -->
+                    <div>
+                        {% if service.status == ServiceStatus.PENDING_APPROVAL %}
+                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                                ⏳ Pending Review
+                            </span>
+                        {% elif service.status == ServiceStatus.APPROVED %}
+                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                ✅ Approved
+                            </span>
+                        {% elif service.status == ServiceStatus.REJECTED %}
+                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 border border-rose-200">
+                                ❌ Rejected
+                            </span>
+                        {% else %}
+                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-gray-100 text-gray-700 border border-gray-200">
+                                {{ service.status }}
+                            </span>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <!-- Description Section -->
+                <div>
+                    <h3 class="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Service Description</h3>
+                    <p class="text-sm text-gray-700 leading-relaxed whitespace-pre-line bg-gray-50/60 rounded-xl p-4 border border-gray-100">
+                        {{ service.description }}
+                    </p>
+                </div>
+
+                <!-- Location Specs -->
+                <div class="space-y-3">
+                    <h3 class="text-xs font-bold text-gray-400 uppercase tracking-wider">Location & Geo Details</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="p-3.5 bg-gray-50 rounded-xl border border-gray-100">
+                            <span class="text-xs text-gray-400 block font-medium">City / County</span>
+                            <span class="text-sm font-semibold text-gray-900">{{ service.city_county }}, {{ service.country }}</span>
+                        </div>
+                        <div class="p-3.5 bg-gray-50 rounded-xl border border-gray-100">
+                            <span class="text-xs text-gray-400 block font-medium">Physical Address</span>
+                            <span class="text-sm font-semibold text-gray-900">{{ service.physical_address|default:"Not specified" }}</span>
+                        </div>
+                        {% if service.latitude and service.longitude %}
+                        <div class="sm:col-span-2 p-3.5 bg-gray-50 rounded-xl border border-gray-100 flex justify-between items-center">
+                            <span class="text-xs text-gray-400 font-medium">GPS Coordinates</span>
+                            <code class="text-xs font-mono bg-white px-2 py-1 rounded border border-gray-200 text-gray-800">
+                                {{ service.latitude }}, {{ service.longitude }}
+                            </code>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+        <!-- Right Column: Sidebar Meta & Actions -->
+        <div class="space-y-6">
+
+            <!-- Action Panel -->
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden p-6">
+                <h3 class="text-sm font-bold text-gray-900 mb-4 pb-3 border-b border-gray-100">
+                    Moderation Actions
+                </h3>
+                
+                <form action="{% url 'admin_portal:approve_service' service_type service.id %}" method="POST" class="space-y-3">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{% url 'admin_portal:service_detail' service_type service.id %}">
+
+                    <button type="submit" name="action" value="approve" 
+                            class="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                            {% if service.status == ServiceStatus.APPROVED %}disabled{% endif %}>
+                        Approve Service
+                    </button>
+
+                    <button type="submit" name="action" value="reject" 
+                            class="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-rose-600 hover:bg-rose-50 border border-rose-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            {% if service.status == ServiceStatus.REJECTED %}disabled{% endif %}>
+                        Reject Service
+                    </button>
+                </form>
+            </div>
+
+            <!-- Pricing Box -->
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 space-y-3">
+                <h3 class="text-sm font-bold text-gray-900 pb-2 border-b border-gray-100">
+                    Pricing & Billing
+                </h3>
+                
+                <div class="flex items-baseline justify-between">
+                    <span class="text-xs font-medium text-gray-500">Base Rate</span>
+                    <div class="text-right">
+                        <span class="text-2xl font-extrabold text-gray-900">{{ service.currency }} {{ service.base_price }}</span>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-2 border-t border-gray-50">
+                    <span class="text-xs font-medium text-gray-500">Billing Model</span>
+                    <span class="text-xs font-semibold px-2.5 py-1 bg-gray-100 text-gray-700 rounded-lg">
+                        {{ service.get_rate_unit_display }}
+                    </span>
+                </div>
+            </div>
+
+            <!-- Provider Info -->
+            <div class="bg-white rounded-2xl border border-gray-200 shadow-sm p-6 space-y-3">
+                <h3 class="text-sm font-bold text-gray-900 pb-2 border-b border-gray-100">
+                    Provider Organization
+                </h3>
+                
+                <div>
+                    <h4 class="text-sm font-bold text-gray-900">{{ service.organization.business_name }}</h4>
+                    <p class="text-[11px] font-mono text-gray-400 mt-0.5">ID: {{ service.organization.id }}</p>
+                </div>
+
+                <div class="pt-3 border-t border-gray-100 text-xs text-gray-500 flex justify-between">
+                    <span>Submitted On</span>
+                    <span class="font-medium text-gray-700">{{ service.created_at|date:"M d, Y @ H:i" }}</span>
+                </div>
+            </div>
+
+        </div>
+
+    </div>
+</div>
+{% endblock %}
