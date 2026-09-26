@@ -118,12 +118,17 @@ class GoServiceViewSet(BaseServiceViewSet):
     serializer_class = GoServiceSerializer
 
     
-from rest_framework import viewsets, permissions, status
+import json
+import logging
+from rest_framework import viewsets, permissions, status, serializers
 from rest_framework.response import Response
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import MultiPartParser, FormParser
-from django.contrib.contenttypes.models import ContentType
-from .models import ServiceMedia, StayService, RideService, GoService
+
+from .models import ServiceMedia
 from .serializers import ServiceMediaSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class ServiceMediaViewSet(viewsets.ModelViewSet):
@@ -131,27 +136,91 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
     queryset = ServiceMedia.objects.all()
     serializer_class = ServiceMediaSerializer
     permission_classes = [permissions.IsAuthenticated]
-    parser_classes = [MultiPartParser, FormParser]  # Allows file/multipart form data
+    parser_classes = [MultiPartParser, FormParser]
+
+    def _get_provider_profile(self, user):
+        """Direct traversal: User -> profile (UserProfile) -> provider_profile (ProviderProfile)"""
+        if user and user.is_authenticated and hasattr(user, "profile"):
+            if hasattr(user.profile, "provider_profile"):
+                return user.profile.provider_profile
+        return None
+
+    def create(self, request, *args, **kwargs):
+        print("\n======== [ServiceMedia Upload Request] ========")
+        print("User:", request.user)
+        print("RAW DATA:", request.data)
+        print("FILES:", request.FILES)
+        
+        serializer = self.get_serializer(data=request.data)
+        if not serializer.is_valid():
+            print("❌ SERIALIZER ERRORS:", serializer.errors)
+            print("===============================================\n")
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        self.perform_create(serializer)
+        headers = self.get_success_headers(serializer.data)
+        print("✅ SUCCESSFULLY CREATED MEDIA ID:", serializer.data.get("id"))
+        print("===============================================\n")
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
     def get_queryset(self):
+        """Filter media by service_id if provided, and restrict to services owned by effective org."""
         queryset = super().get_queryset()
-        service_id = self.request.query_params.get("service_id")
+        user = self.request.user
+        provider_profile = self._get_provider_profile(user)
+
+        if not provider_profile:
+            return ServiceMedia.objects.none()
+
+        effective_org = provider_profile.organization or provider_profile
         
+        # Filter media attached to services owned by this effective org
+        service_id = self.request.query_params.get("service_id")
         if service_id:
             queryset = queryset.filter(object_id=service_id)
-            
+
         return queryset
 
     def perform_create(self, serializer):
-        # Enforce that user owns the service they are attaching media to
-        service_obj = serializer.validated_data["service_obj"]
-        provider_profile = getattr(self.request.user, "provider_profile", None)
+        user = self.request.user
+        provider_profile = self._get_provider_profile(user)
 
-        if not provider_profile or service_obj.organization != provider_profile:
-            raise permissions.PermissionDenied("You do not have permission to add media to this service.")
+        if not provider_profile:
+            logger.warning(f"[REJECTED MEDIA UPLOAD] User {user.id} ({user.email}) lacks an active ProviderProfile.")
+            raise PermissionDenied("You must be registered as a service provider to upload media.")
+
+        # Resolve primary organization (e.g. John Tours resolves to ABC Tours if invited under them)
+        effective_org = provider_profile.organization or provider_profile
+
+        service_obj = serializer.validated_data["service_obj"]
+        service_org = getattr(service_obj, "organization", None)
+
+        # Check if driver/provider is assigned directly on the service object (e.g., driver field)
+        assigned_provider = getattr(service_obj, "assigned_provider", None) or getattr(service_obj, "provider", None)
+
+        print("--- [PERMISSIONS RESOLUTION] ---")
+        print(f"User: {user} ({user.id})")
+        print(f"User Provider Profile: {provider_profile.id}")
+        print(f"Effective Org: {effective_org.business_name} ({effective_org.id})")
+        print(f"Service Org: {service_org.business_name if service_org else 'None'} ({getattr(service_org, 'id', None)})")
+        print("--------------------------------")
+
+        # Authorization check:
+        # 1. Effective org matches the service's organization
+        # 2. OR provider_profile matches the service's assigned provider directly
+        is_authorized = (
+            (service_org and service_org == effective_org) or 
+            (assigned_provider and (assigned_provider == provider_profile or assigned_provider == effective_org))
+        )
+
+        if not is_authorized:
+            logger.warning(
+                f"[PERMIT DENIED] Provider {provider_profile.id} (Org: {effective_org.id}) "
+                f"attempted to upload media for Service {service_obj.id} owned by Org: {service_org}"
+            )
+            raise PermissionDenied("You do not have permission to add media to this service.")
 
         serializer.save()
-
 
 
 

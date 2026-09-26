@@ -175,3 +175,21 @@ MAILERS = {
 # core/settings.py
 
 FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / 'firebase-key.json'
+
+# -----------------------------------------------------------------------------
+# MULTIPART / FILE UPLOAD CONFIGURATION (Support for Large Videos)
+# -----------------------------------------------------------------------------
+# Allow request bodies up to 100MB (default is 2.5MB)
+DATA_UPLOAD_MAX_MEMORY_SIZE = 104857600  # 100 MB
+
+# Memory threshold before writing uploaded files to temporary storage on disk
+FILE_UPLOAD_MAX_MEMORY_SIZE = 104857600  # 100 MB
+
+# Maximum size of raw request body allowed (needed for streaming large video files)
+DATA_UPLOAD_MAX_NUMBER_FIELDS = 1000
+
+# Custom parser upload handlers (stores large files in temp directory without dropping request)
+FILE_UPLOAD_HANDLERS = [
+    "django.core.files.uploadhandler.MemoryFileUploadHandler",
+    "django.core.files.uploadhandler.TemporaryFileUploadHandler",
+]
