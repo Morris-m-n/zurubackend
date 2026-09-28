@@ -56,16 +56,38 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework import status
+from users.models import UserProfile  # Adjust import based on your app structure
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def update_fcm_token(request):
     fcm_token = request.data.get('fcm_token')
     
     if not fcm_token:
-        return Response({'error': 'fcm_token is required'}, status=400)
+        return Response({'error': 'fcm_token is required'}, status=status.HTTP_400_BAD_REQUEST)
         
-    profile = request.user.profile
+    # Safely fetch or initialize profile to prevent RelatedObjectDoesNotExist crashes
+    profile, created = UserProfile.objects.get_or_create(user=request.user)
     profile.fcm_token = fcm_token
     profile.save(update_fields=['fcm_token'])
     
-    return Response({'status': 'FCM token updated successfully'})
+    return Response({'status': 'FCM token updated successfully'}, status=status.HTTP_200_OK)
+    
+
+# @api_view(['POST'])
+# @permission_classes([IsAuthenticated])
+# def update_fcm_token(request):
+#     fcm_token = request.data.get('fcm_token')
+    
+#     if not fcm_token:
+#         return Response({'error': 'fcm_token is required'}, status=400)
+        
+#     profile = request.user.profile
+#     profile.fcm_token = fcm_token
+#     profile.save(update_fields=['fcm_token'])
+    
+#     return Response({'status': 'FCM token updated successfully'})

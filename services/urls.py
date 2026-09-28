@@ -1,14 +1,53 @@
-from django.urls import path, include
+import os
+import mimetypes
+from django.conf import settings
+from django.http import Http404
+from django.urls import path, re_path, include
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework.routers import DefaultRouter
-from .views import StayServiceViewSet, RideServiceViewSet, GoServiceViewSet, ServiceMediaViewSet, ProviderServicesSummaryView
+from ranged_fileresponse import RangedFileResponse
+
+from .views import (
+    StayServiceViewSet,
+    RideServiceViewSet,
+    GoServiceViewSet,
+    ServiceMediaViewSet,
+    ProviderServicesSummaryView,
+)
+
+@csrf_exempt
+def media_stream_view(request, path):
+    """
+    Serves static media files using HTTP Byte-Range requests (HTTP 206 Partial Content).
+    Enables ExoPlayer to request small chunks and stream instantly.
+    """
+    file_path = os.path.join(settings.MEDIA_ROOT, path)
+    if not os.path.exists(file_path):
+        raise Http404("Media file not found")
+
+    content_type, _ = mimetypes.guess_type(file_path)
+    content_type = content_type or "application/octet-stream"
+
+    response = RangedFileResponse(
+        request, 
+        open(file_path, "rb"), 
+        content_type=content_type
+    )
+    return response
+
 
 router = DefaultRouter()
-router.register(r'stays', StayServiceViewSet, basename='stay-service')
-router.register(r'rides', RideServiceViewSet, basename='ride-service')
-router.register(r'gos', GoServiceViewSet, basename='go-service')
-router.register(r'media', ServiceMediaViewSet, basename='service-media')
+router.register(r"stays", StayServiceViewSet, basename="stay-service")
+router.register(r"rides", RideServiceViewSet, basename="ride-service")
+router.register(r"gos", GoServiceViewSet, basename="go-service")
+router.register(r"media", ServiceMediaViewSet, basename="service-media")
 
 urlpatterns = [
-    path('', include(router.urls)),
-    path('provider/my-services/', ProviderServicesSummaryView.as_view(), name='my-services-summary'),
+    # Match ONLY static media file GET requests (e.g., /services/media/2026/09/video.mp4)
+    # The end-of-line anchor ($) ensures /api/services/media/ passes through to the DRF Router!
+    re_path(r"^services/media/(?P<path>.*\..+)$", media_stream_view, name="media-stream"),
+    
+    # API endpoints handled by DRF Router
+    path("", include(router.urls)),
+    path("provider/my-services/", ProviderServicesSummaryView.as_view(), name="my-services-summary"),
 ]

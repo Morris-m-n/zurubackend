@@ -120,6 +120,7 @@ class GoServiceViewSet(BaseServiceViewSet):
     
 import json
 import logging
+import os
 from rest_framework import viewsets, permissions, status, serializers
 from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied
@@ -127,6 +128,7 @@ from rest_framework.parsers import MultiPartParser, FormParser
 
 from .models import ServiceMedia
 from .serializers import ServiceMediaSerializer
+from .utils import compress_and_optimize_video  # Import the utility function
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +176,6 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
 
         effective_org = provider_profile.organization or provider_profile
         
-        # Filter media attached to services owned by this effective org
         service_id = self.request.query_params.get("service_id")
         if service_id:
             queryset = queryset.filter(object_id=service_id)
@@ -189,25 +190,12 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
             logger.warning(f"[REJECTED MEDIA UPLOAD] User {user.id} ({user.email}) lacks an active ProviderProfile.")
             raise PermissionDenied("You must be registered as a service provider to upload media.")
 
-        # Resolve primary organization (e.g. John Tours resolves to ABC Tours if invited under them)
         effective_org = provider_profile.organization or provider_profile
 
         service_obj = serializer.validated_data["service_obj"]
         service_org = getattr(service_obj, "organization", None)
-
-        # Check if driver/provider is assigned directly on the service object (e.g., driver field)
         assigned_provider = getattr(service_obj, "assigned_provider", None) or getattr(service_obj, "provider", None)
 
-        print("--- [PERMISSIONS RESOLUTION] ---")
-        print(f"User: {user} ({user.id})")
-        print(f"User Provider Profile: {provider_profile.id}")
-        print(f"Effective Org: {effective_org.business_name} ({effective_org.id})")
-        print(f"Service Org: {service_org.business_name if service_org else 'None'} ({getattr(service_org, 'id', None)})")
-        print("--------------------------------")
-
-        # Authorization check:
-        # 1. Effective org matches the service's organization
-        # 2. OR provider_profile matches the service's assigned provider directly
         is_authorized = (
             (service_org and service_org == effective_org) or 
             (assigned_provider and (assigned_provider == provider_profile or assigned_provider == effective_org))
@@ -220,8 +208,16 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
             )
             raise PermissionDenied("You do not have permission to add media to this service.")
 
-        serializer.save()
+        # 1. Save instance to disk
+        media_instance = serializer.save()
 
+        # 2. Check if media is a VIDEO and compress/optimize it
+        media_type = getattr(media_instance, "media_type", "") or ""
+        if media_type.upper() == "VIDEO" or (media_instance.file and media_instance.file.name.endswith(('.mp4', '.mov', '.m4v'))):
+            file_path = media_instance.file.path
+            if os.path.exists(file_path):
+                logger.info(f"Compressing video file: {file_path}")
+                compress_and_optimize_video(file_path)
 
 
 
