@@ -6,3 +6,7 @@ kyc_docs/
 *.pyc
 __pycache__/
 venv
+provider_branding
+# Ignore media files inside the services app
+services/media/
+!services/media/.gitkeep
