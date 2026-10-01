@@ -91,6 +91,16 @@ class BaseServiceViewSet(viewsets.ModelViewSet):
             status=ServiceStatus.PENDING_APPROVAL
         )
 
+    def perform_update(self, serializer):
+        user = self.request.user
+        provider_profile = self._get_provider_profile(user)
+
+        if not provider_profile:
+            raise serializers.ValidationError({"detail": "Permission denied."})
+
+        # Re-set status to PENDING_APPROVAL whenever the provider edits service parameters
+        serializer.save(status=ServiceStatus.PENDING_APPROVAL)
+
     def get_queryset(self):
         provider_profile = self._get_provider_profile(self.request.user)
 
