@@ -497,3 +497,47 @@ class KYCDocumentUploadView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status, permissions, parsers
+from .models import UserVerification, VerificationStatus
+from .serializers import VerificationStatusSerializer, UserVerificationSubmitSerializer
+
+class VerificationStatusView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        try:
+            verification = request.user.profile.verification
+            serializer = VerificationStatusSerializer(verification)
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        except UserVerification.DoesNotExist:
+            return Response(
+                {
+                    "status": VerificationStatus.NOT_SUBMITTED,
+                    "document_type": None,
+                    "id_number": None,
+                    "rejection_reason": None
+                },
+                status=status.HTTP_200_OK
+            )
+
+
+class SubmitVerificationView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser]
+
+    def post(self, request):
+        serializer = UserVerificationSubmitSerializer(
+            data=request.data,
+            context={'request': request}
+        )
+        if serializer.is_valid():  # 👈 Fixed: changed isValid() to is_valid()
+            verification = serializer.save()
+            response_serializer = VerificationStatusSerializer(verification)
+            return Response(response_serializer.data, status=status.HTTP_201_CREATED)
+        
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        

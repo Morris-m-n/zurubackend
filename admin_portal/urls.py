@@ -14,4 +14,20 @@ urlpatterns = [
     path("services/", views.services_list, name="services_list"),
     path("services/<str:service_type>/<uuid:pk>/", views.service_detail, name="service_detail"),
     path("services/<str:service_type>/<uuid:pk>/approve/", views.approve_service, name="approve_service"),
+
+    path(
+        'verifications/', 
+        views.user_verification_list_view, 
+        name='user_verification_list'
+    ),
+    path(
+        'verifications/<int:verification_id>/', 
+        views.user_verification_detail_view, 
+        name='user_verification_detail'
+    ),
+    path(
+        'verifications/<int:verification_id>/review/', 
+        views.review_user_verification_view, 
+        name='review_user_verification'
+    ),
 ]

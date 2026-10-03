@@ -5,6 +5,8 @@ from .views import (
     ProviderProfileSetupView,
     SubmitKYCView,
     KYCDocumentUploadView,
+    VerificationStatusView,
+    SubmitVerificationView
 )
 
 urlpatterns = [
@@ -31,4 +33,7 @@ urlpatterns = [
 
     # POST /api/users/upload/ OR /api/v1/provider/kyc/upload-document/
     path('upload/', KYCDocumentUploadView.as_view(), name='kyc_upload'),
+
+    path('verification/status/', VerificationStatusView.as_view(), name='verification-status'),
+    path('verification/submit/', SubmitVerificationView.as_view(), name='verification-submit'),
 ]

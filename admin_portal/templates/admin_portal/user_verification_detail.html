@@ -1,0 +1,213 @@
+{% extends 'admin_portal/base.html' %}
+
+{% block title %}Review Identity - {{ verification.user_profile.user.email }}{% endblock %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto py-2">
+    <!-- Back Link -->
+    <div class="mb-4">
+        <a href="{% url 'admin_portal:user_verification_list' %}" class="inline-flex items-center text-sm font-medium text-gray-500 hover:text-gray-900 transition-colors">
+            &larr; Back to verifications
+        </a>
+    </div>
+
+    <!-- Header Section -->
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+        <div class="flex items-center space-x-4">
+            <div class="w-12 h-12 rounded-full bg-gray-200 text-gray-700 flex items-center justify-center font-bold text-lg shrink-0">
+                {{ verification.user_profile.first_name|slice:":1"|upper|default:"U" }}
+            </div>
+            <div>
+                <h2 class="text-2xl font-bold text-gray-900 tracking-tight">
+                    {{ verification.user_profile.first_name }} {{ verification.user_profile.last_name }}
+                </h2>
+                <p class="text-sm text-gray-500">{{ verification.user_profile.user.email }}</p>
+            </div>
+        </div>
+
+        <div>
+            {% if verification.status == VerificationStatus.PENDING %}
+                <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                    ● Pending review
+                </span>
+            {% elif verification.status == VerificationStatus.APPROVED %}
+                <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                    ✓ Approved
+                </span>
+            {% elif verification.status == VerificationStatus.REJECTED %}
+                <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-rose-100 text-rose-800">
+                    ✕ Rejected
+                </span>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
+        <!-- Left Column: Details -->
+        <div class="lg:col-span-4">
+            <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden h-full">
+                <div class="px-5 py-4 bg-white border-b border-gray-100 font-semibold text-gray-900 text-sm">
+                    User & document details
+                </div>
+                <div class="p-5 text-sm space-y-4">
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Email</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium break-all">{{ verification.user_profile.user.email }}</dd>
+                    </div>
+
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Phone</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.user_profile.phone_number|default:"N/A" }}</dd>
+                    </div>
+
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Country</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.user_profile.country|default:"N/A" }}</dd>
+                    </div>
+
+                    <div class="border-t border-gray-100 pt-3"></div>
+
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Document Type</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.get_document_type_display }}</dd>
+                    </div>
+
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">ID Number</dt>
+                        <dd class="mt-0.5">
+                            <code class="bg-gray-100 text-gray-800 px-2 py-0.5 rounded text-xs font-mono">{{ verification.id_number }}</code>
+                        </dd>
+                    </div>
+
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Submitted Date</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.created_at|date:"M d, Y H:i" }}</dd>
+                    </div>
+
+                    {% if verification.reviewed_at %}
+                    <div class="border-t border-gray-100 pt-3"></div>
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Reviewed At</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.reviewed_at|date:"M d, Y H:i" }}</dd>
+                    </div>
+                    <div>
+                        <dt class="text-xs font-medium uppercase tracking-wider text-gray-400">Reviewed By</dt>
+                        <dd class="mt-0.5 text-gray-900 font-medium">{{ verification.reviewed_by.email|default:"Staff" }}</dd>
+                    </div>
+                    {% endif %}
+
+                    {% if verification.rejection_reason %}
+                    <div class="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-900 text-xs leading-relaxed">
+                        <strong class="font-semibold block mb-1">Rejection reason:</strong>
+                        <span>{{ verification.rejection_reason }}</span>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <!-- Right Column: Images -->
+        <div class="lg:col-span-8">
+            <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                <div class="px-5 py-4 bg-white border-b border-gray-100 font-semibold text-gray-900 text-sm">
+                    Document artifacts & face match
+                </div>
+                <div class="p-5">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <!-- Live Selfie -->
+                        <div class="md:col-span-2">
+                            <span class="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">Live selfie</span>
+                            <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-md">
+                                <a href="{{ verification.selfie.url }}" target="_blank" class="block">
+                                    <img src="{{ verification.selfie.url }}" alt="Live Selfie" class="max-h-80 w-full object-contain p-2 mx-auto">
+                                </a>
+                            </div>
+                            <span class="block text-[11px] text-gray-400 mt-1">Click image to open full resolution</span>
+                        </div>
+
+                        <!-- ID Front -->
+                        <div>
+                            <span class="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">ID front / bio page</span>
+                            <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-md">
+                                <a href="{{ verification.id_front.url }}" target="_blank" class="block">
+                                    <img src="{{ verification.id_front.url }}" alt="ID Front" class="max-h-64 w-full object-contain p-2 mx-auto">
+                                </a>
+                            </div>
+                            <span class="block text-[11px] text-gray-400 mt-1">Click image to open full resolution</span>
+                        </div>
+
+                        <!-- ID Back -->
+                        {% if verification.id_back %}
+                        <div>
+                            <span class="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">ID back</span>
+                            <div class="bg-gray-50 border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-md">
+                                <a href="{{ verification.id_back.url }}" target="_blank" class="block">
+                                    <img src="{{ verification.id_back.url }}" alt="ID Back" class="max-h-64 w-full object-contain p-2 mx-auto">
+                                </a>
+                            </div>
+                            <span class="block text-[11px] text-gray-400 mt-1">Click image to open full resolution</span>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bottom Action Bar -->
+    <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <p class="text-sm font-medium text-gray-500">
+            Select an action to finalize this review request.
+        </p>
+        <div class="flex items-center space-x-3 w-full sm:w-auto justify-end">
+            <button type="button"
+                    onclick="document.getElementById('rejectModal').showModal()"
+                    class="px-5 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-lg transition-colors">
+                Reject verification
+            </button>
+
+            <form method="POST" action="{% url 'admin_portal:review_user_verification' verification.id %}" class="m-0">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="approve">
+                <button type="submit"
+                        onclick="return confirm('Approve this user\'s identity verification?');"
+                        class="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-sm transition-colors">
+                    Approve verification
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Rejection Reason Modal (Native HTML Dialog styled with Tailwind) -->
+<dialog id="rejectModal" class="rounded-xl p-0 backdrop:bg-gray-900/50 shadow-2xl border-0 max-w-md w-full">
+    <form method="POST" action="{% url 'admin_portal:review_user_verification' verification.id %}" class="p-6">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="reject">
+
+        <div class="flex items-center justify-between mb-4">
+            <h3 class="text-lg font-bold text-gray-900">Reject identity verification</h3>
+            <button type="button" onclick="document.getElementById('rejectModal').close()" class="text-gray-400 hover:text-gray-600 text-xl font-bold">&times;</button>
+        </div>
+
+        <div class="mb-5">
+            <label for="rejection_reason" class="block text-sm font-semibold text-gray-700 mb-1">
+                Reason for rejection <span class="text-rose-500">*</span>
+            </label>
+            <textarea name="rejection_reason" id="rejection_reason" rows="3" required
+                      class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-rose-500 focus:border-rose-500 outline-none transition-all"
+                      placeholder="e.g., ID photo is blurry, document expired, or selfie does not match ID."></textarea>
+            <span class="block text-xs text-gray-500 mt-1">This message will be visible to the user.</span>
+        </div>
+
+        <div class="flex items-center justify-end space-x-3">
+            <button type="button" onclick="document.getElementById('rejectModal').close()" class="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors">
+                Cancel
+            </button>
+            <button type="submit" class="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-sm transition-colors">
+                Confirm rejection
+            </button>
+        </div>
+    </form>
+</dialog>
+{% endblock %}

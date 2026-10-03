@@ -48,3 +48,41 @@ class ProviderProfileAdmin(admin.ModelAdmin):
             provider.user_profile.save()
             
         self.message_user(request, f"{count} provider(s) were marked as REJECTED.")
+
+
+
+
+
+
+
+from django.contrib import admin
+from django.utils import timezone
+from .models import UserVerification, VerificationStatus
+
+@admin.register(UserVerification)
+class UserVerificationAdmin(admin.ModelAdmin):
+    list_display = ('user_profile', 'document_type', 'id_number', 'status', 'created_at', 'reviewed_at')
+    list_filter = ('status', 'document_type')
+    search_fields = ('user_profile__user__email', 'id_number', 'user_profile__first_name', 'user_profile__last_name')
+    readonly_fields = ('created_at', 'updated_at')
+    
+    actions = ['approve_verifications', 'reject_verifications']
+
+    @admin.action(description="Approve selected identity verifications")
+    def approve_verifications(self, request, queryset):
+        updated = queryset.update(
+            status=VerificationStatus.APPROVED,
+            rejection_reason=None,
+            reviewed_at=timezone.now(),
+            reviewed_by=request.user
+        )
+        self.message_user(request, f"{updated} user verifications successfully approved.")
+
+    @admin.action(description="Reject selected identity verifications")
+    def reject_verifications(self, request, queryset):
+        updated = queryset.update(
+            status=VerificationStatus.REJECTED,
+            reviewed_at=timezone.now(),
+            reviewed_by=request.user
+        )
+        self.message_user(request, f"{updated} user verifications set to rejected.")

@@ -322,3 +322,118 @@ def approve_service(request, service_type, pk):
     # Redirect back to where the user came from or fallback to detail
     next_url = request.POST.get("next") or request.META.get("HTTP_REFERER")
     return redirect(next_url or "admin_portal:services_list")
+
+
+
+
+
+
+
+
+
+
+    from django.shortcuts import render, get_object_or_404, redirect
+from django.contrib.admin.views.decorators import staff_member_required
+from django.contrib import messages
+from django.db import transaction
+from django.utils import timezone
+from django.views.decorators.http import require_POST
+
+from users.models import UserVerification, VerificationStatus
+from notifications.utils import send_notification
+from notifications.models import NotificationType
+
+@staff_member_required(login_url='admin_portal:login')
+def user_verification_list_view(request):
+    """Lists user identity verification submissions filtered by status."""
+    selected_status = request.GET.get('status', VerificationStatus.PENDING)
+    
+    if selected_status == "ALL":
+        verifications = UserVerification.objects.select_related('user_profile__user').order_by('-updated_at')
+    else:
+        verifications = UserVerification.objects.filter(
+            status=selected_status
+        ).select_related('user_profile__user').order_by('-updated_at')
+
+    counts = {
+        'pending': UserVerification.objects.filter(status=VerificationStatus.PENDING).count(),
+        'approved': UserVerification.objects.filter(status=VerificationStatus.APPROVED).count(),
+        'rejected': UserVerification.objects.filter(status=VerificationStatus.REJECTED).count(),
+        'all': UserVerification.objects.count(),
+    }
+
+    context = {
+        'verifications': verifications,
+        'selected_status': selected_status,
+        'counts': counts,
+        'VerificationStatus': VerificationStatus,
+    }
+    return render(request, 'admin_portal/user_verification_list.html', context)
+
+
+@staff_member_required(login_url='admin_portal:login')
+def user_verification_detail_view(request, verification_id):
+    """Detailed inspection view for a specific user's submitted ID documents."""
+    verification = get_object_or_404(
+        UserVerification.objects.select_related('user_profile__user'),
+        id=verification_id
+    )
+
+    context = {
+        'verification': verification,
+        'VerificationStatus': VerificationStatus,
+    }
+    return render(request, 'admin_portal/user_verification_detail.html', context)
+
+
+@staff_member_required(login_url='admin_portal:login')
+@require_POST
+def review_user_verification_view(request, verification_id):
+    """Action endpoint to approve or reject a user's identity verification."""
+    verification = get_object_or_404(UserVerification, id=verification_id)
+    action = request.POST.get('action')
+    user = verification.user_profile.user
+
+    with transaction.atomic():
+        if action == 'approve':
+            verification.status = VerificationStatus.APPROVED
+            verification.rejection_reason = ""
+            verification.reviewed_at = timezone.now()
+            verification.reviewed_by = request.user
+            verification.save()
+
+            send_notification(
+                recipient=user,
+                title="Identity Verification Approved",
+                message="Your identity verification has been approved. You now have full access to high-value bookings.",
+                notification_type=NotificationType.SYSTEM,
+                metadata={"verification_id": str(verification.id), "screen": "ACCOUNT"}
+            )
+            messages.success(request, f"Identity verification for {user.email} has been approved.")
+
+        elif action == 'reject':
+            rejection_reason = request.POST.get('rejection_reason', '').strip()
+            if not rejection_reason:
+                messages.error(request, "A rejection reason is required when rejecting verification.")
+                return redirect('admin_portal:user_verification_detail', verification_id=verification.id)
+
+            verification.status = VerificationStatus.REJECTED
+            verification.rejection_reason = rejection_reason
+            verification.reviewed_at = timezone.now()
+            verification.reviewed_by = request.user
+            verification.save()
+
+            send_notification(
+                recipient=user,
+                title="Identity Verification Action Required",
+                message=f"Your identity verification was rejected: {rejection_reason}",
+                notification_type=NotificationType.SYSTEM,
+                metadata={
+                    "verification_id": str(verification.id),
+                    "rejection_reason": rejection_reason,
+                    "screen": "IDENTITY_VERIFICATION"
+                }
+            )
+            messages.warning(request, f"Identity verification for {user.email} was rejected.")
+
+    return redirect('admin_portal:user_verification_list')

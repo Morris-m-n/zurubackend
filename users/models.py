@@ -253,3 +253,63 @@ class ProviderPayoutMethod(models.Model):
 
     def __str__(self):
         return f"{self.payout_type} ({self.account_name}) - {self.provider.business_name}"
+
+
+
+
+
+from django.conf import settings
+
+class VerificationDocumentType(models.TextChoices):
+    NATIONAL_ID = 'NATIONAL_ID', 'National ID'
+    PASSPORT = 'PASSPORT', 'Passport'
+    ALIEN_ID = 'ALIEN_ID', 'Alien/Refugee ID'
+
+
+class VerificationStatus(models.TextChoices):
+    NOT_SUBMITTED = 'NOT_SUBMITTED', 'Not Submitted'
+    PENDING = 'PENDING', 'Pending Approval'
+    APPROVED = 'APPROVED', 'Approved'
+    REJECTED = 'REJECTED', 'Rejected'
+
+
+class UserVerification(models.Model):
+    user_profile = models.OneToOneField(
+        'UserProfile',
+        on_delete=models.CASCADE,
+        related_name='verification'
+    )
+    document_type = models.CharField(
+        max_length=20,
+        choices=VerificationDocumentType.choices,
+        default=VerificationDocumentType.NATIONAL_ID
+    )
+    id_number = models.CharField(max_length=100)
+    
+    # Document Upload Files
+    id_front = models.ImageField(upload_to='verifications/ids/')
+    id_back = models.ImageField(upload_to='verifications/ids/', blank=True, null=True)
+    selfie = models.ImageField(upload_to='verifications/selfies/')
+    
+    # Review & Approval Audit
+    status = models.CharField(
+        max_length=20,
+        choices=VerificationStatus.choices,
+        default=VerificationStatus.PENDING,
+        db_index=True
+    )
+    rejection_reason = models.TextField(blank=True, null=True)
+    reviewed_at = models.DateTimeField(blank=True, null=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name='reviewed_verifications'
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Verification for {self.user_profile.user.email} [{self.status}]"

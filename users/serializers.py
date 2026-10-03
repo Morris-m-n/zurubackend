@@ -420,3 +420,64 @@ class ProviderKYCDetailSerializer(serializers.ModelSerializer):
                 context=self.context
             ).data
         return None
+
+
+
+
+
+
+
+from rest_framework import serializers
+from .models import UserVerification, VerificationStatus, VerificationDocumentType
+
+class VerificationStatusSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UserVerification
+        fields = [
+            'status', 
+            'document_type', 
+            'id_number', 
+            'id_front', 
+            'id_back', 
+            'selfie', 
+            'rejection_reason'
+        ]
+
+class UserVerificationSubmitSerializer(serializers.ModelSerializer):
+    document_type = serializers.ChoiceField(choices=VerificationDocumentType.choices)
+    id_number = serializers.CharField(max_length=100)
+    id_front = serializers.ImageField(required=True)
+    id_back = serializers.ImageField(required=False, allow_null=True)
+    selfie = serializers.ImageField(required=True)
+
+    class Meta:
+        model = UserVerification
+        fields = ['document_type', 'id_number', 'id_front', 'id_back', 'selfie']
+
+    def validate(self, attrs):
+        doc_type = attrs.get('document_type')
+        id_back = attrs.get('id_back')
+
+        # National ID requires both front and back
+        if doc_type == VerificationDocumentType.NATIONAL_ID and not id_back:
+            raise serializers.ValidationError({"id_back": "Back of National ID is required."})
+
+        return attrs
+
+    def create(self, validated_data):
+        user_profile = self.context['request'].user.profile
+        
+        # Update or create submission record
+        verification, _ = UserVerification.objects.update_or_create(
+            user_profile=user_profile,
+            defaults={
+                'document_type': validated_data['document_type'],
+                'id_number': validated_data['id_number'],
+                'id_front': validated_data['id_front'],
+                'id_back': validated_data.get('id_back'),
+                'selfie': validated_data['selfie'],
+                'status': VerificationStatus.PENDING,
+                'rejection_reason': None
+            }
+        )
+        return verification
