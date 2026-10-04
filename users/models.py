@@ -3,10 +3,19 @@ from django.db import models
 from django.contrib.auth.models import User
 
 
+import uuid
+from django.db import models
+from django.contrib.auth.models import User
+
+
+def profile_picture_upload_path(instance, filename):
+    """Generates a clean unique path for uploaded profile avatars."""
+    ext = filename.split('.')[-1]
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    return f"profiles/avatars/{instance.user.username}/{filename}"
+
+
 class UserProfile(models.Model):
-    """
-    Core identity model representing the user across both Client and Provider apps.
-    """
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='profile')
     firebase_uid = models.CharField(max_length=128, unique=True, db_index=True)
 
@@ -17,11 +26,16 @@ class UserProfile(models.Model):
     is_client = models.BooleanField(default=True)
     is_provider = models.BooleanField(default=False)
     
-    # Personal Identity (The Human)
+    # Personal Identity
     first_name = models.CharField(max_length=50, blank=True)
     last_name = models.CharField(max_length=50, blank=True)
-    phone_number = models.CharField(max_length=20, blank=True, null=True)
+    
+    # 🚀 Enforces unique phone numbers across all accounts (null=True allows initial creation before onboarding)
+    phone_number = models.CharField(max_length=20, unique=True, blank=True, null=True)
     country = models.CharField(max_length=100, blank=True)
+    
+    # Profile Picture Handling (File upload + Fallback URL support)
+    profile_picture = models.ImageField(upload_to=profile_picture_upload_path, blank=True, null=True)
     profile_picture_url = models.URLField(max_length=500, blank=True, null=True)
     bio = models.TextField(blank=True)
     
@@ -31,13 +45,19 @@ class UserProfile(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
 
     @property
+    def profile_image_url(self) -> str | None:
+        """
+        Calculated property matching the frontend key 'profile_image_url'.
+        Prefers the uploaded image file URL, falling back to external profile_picture_url.
+        """
+        if self.profile_picture:
+            return self.profile_picture.url
+        return self.profile_picture_url
+
+    @property
     def is_provider_approved(self) -> bool:
-        """
-        Dynamic property: Checks if the linked ProviderProfile is ACTIVE.
-        Avoids redundant boolean fields on UserProfile.
-        """
         if hasattr(self, 'provider_profile'):
-            return self.provider_profile.status == ProviderStatus.ACTIVE
+            return self.provider_profile.status == "ACTIVE"
         return False
 
     def __str__(self):
@@ -47,8 +67,8 @@ class UserProfile(models.Model):
         if self.is_provider:
             roles.append("Provider")
         role_str = "/".join(roles) if roles else "No-Role"
-        return f"{self.user.email} [{role_str}]"
-        
+        return f"{self.user.email} [{self.first_name} {self.last_name}] ({role_str})"
+
 # --- PROVIDER DOMAIN MODELS ---
 
 class ProviderStatus(models.TextChoices):
@@ -313,3 +333,57 @@ class UserVerification(models.Model):
 
     def __str__(self):
         return f"Verification for {self.user_profile.user.email} [{self.status}]"
+
+
+import uuid
+from django.db import models
+from django.contrib.auth.models import User
+
+
+class RelationshipType(models.TextChoices):
+    SPOUSE = "SPOUSE", "Spouse / Partner"
+    PARENT = "PARENT", "Parent / Guardian"
+    CHILD = "CHILD", "Child"
+    SIBLING = "SIBLING", "Sibling"
+    FRIEND = "FRIEND", "Friend"
+    OTHER = "OTHER", "Other"
+
+
+class EmergencyContact(models.Model):
+    """
+    Emergency contacts designated by a user to be alerted during safety incidents on trips/stays.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user_profile = models.ForeignKey(
+        'users.UserProfile',
+        on_delete=models.CASCADE,
+        related_name='emergency_contacts'
+    )
+
+    full_name = models.CharField(max_length=100)
+    relationship = models.CharField(
+        max_length=20,
+        choices=RelationshipType.choices,
+        default=RelationshipType.OTHER
+    )
+    phone_number = models.CharField(max_length=20)
+    email = models.EmailField(blank=True, null=True)
+    is_primary = models.BooleanField(default=False)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-is_primary', '-created_at']
+
+    def save(self, *args, **kwargs):
+        # If set as primary, unmark previous primary contacts for this user
+        if self.is_primary:
+            EmergencyContact.objects.filter(
+                user_profile=self.user_profile,
+                is_primary=True
+            ).exclude(pk=self.pk).update(is_primary=False)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.full_name} ({self.get_relationship_display()}) - {self.user_profile.user.email}"

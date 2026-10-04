@@ -20,12 +20,32 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
-# --- User Profile Serializers ---
+import logging
+from rest_framework import serializers
+from .models import UserProfile
+
+logger = logging.getLogger(__name__)
+
+import logging
+from rest_framework import serializers
+from .models import UserProfile
+
+logger = logging.getLogger(__name__)
+
+
 class UserProfileSerializer(serializers.ModelSerializer):
     email = serializers.EmailField(source='user.email', read_only=True)
     full_name = serializers.SerializerMethodField()
     has_provider_profile = serializers.SerializerMethodField()
     provider_status = serializers.SerializerMethodField()
+
+    # 🚀 Dynamic URL resolution matching OrganizationSummarySerializer pattern
+    profile_image_url = serializers.SerializerMethodField()
+
+    # Write-only image field mapped to Retrofit multipart key 'profile_image'
+    profile_image = serializers.ImageField(
+        source='profile_picture', write_only=True, required=False, allow_null=True
+    )
 
     class Meta:
         model = UserProfile
@@ -38,7 +58,8 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'full_name',
             'phone_number',
             'country',
-            'profile_picture_url',
+            'profile_image',
+            'profile_image_url',
             'bio',
             'is_client',
             'is_provider',
@@ -59,6 +80,27 @@ class UserProfileSerializer(serializers.ModelSerializer):
             'created_at',
         ]
 
+    def _build_absolute_url(self, raw_url: str | None) -> str | None:
+        """Helper to build absolute URLs for relative media paths."""
+        if not raw_url:
+            return None
+        if raw_url.startswith(('http://', 'https://')):
+            return raw_url
+        request = self.context.get('request')
+        return request.build_absolute_uri(raw_url) if request else raw_url
+
+    def get_profile_image_url(self, obj) -> str | None:
+        """
+        Resolves the user's avatar URL using _build_absolute_url.
+        Prefers uploaded profile_picture over external profile_picture_url.
+        """
+        if obj.profile_picture:
+            try:
+                return self._build_absolute_url(obj.profile_picture.url)
+            except Exception:
+                pass
+        return self._build_absolute_url(obj.profile_picture_url)
+
     def get_full_name(self, obj) -> str:
         return f"{obj.first_name or ''} {obj.last_name or ''}".strip()
 
@@ -74,14 +116,17 @@ class UserProfileSerializer(serializers.ModelSerializer):
         if not value:
             return value
 
-        qs = UserProfile.objects.filter(phone_number=value)
+        cleaned_value = value.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+
+        qs = UserProfile.objects.filter(phone_number=cleaned_value)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
 
         if qs.exists():
-            logger.warning(f"Validation failure: Phone number '{value}' already exists.")
+            logger.warning(f"Validation failure: Phone number '{cleaned_value}' already exists.")
             raise serializers.ValidationError("A user with this phone number already exists.")
-        return value
+
+        return cleaned_value
 
 class KYCDocumentSerializer(serializers.ModelSerializer):
     file_url = serializers.SerializerMethodField()
@@ -481,3 +526,40 @@ class UserVerificationSubmitSerializer(serializers.ModelSerializer):
             }
         )
         return verification
+
+
+
+import logging
+from rest_framework import serializers
+from .models import EmergencyContact, RelationshipType
+
+logger = logging.getLogger(__name__)
+
+
+class EmergencyContactSerializer(serializers.ModelSerializer):
+    relationship_display = serializers.CharField(
+        source='get_relationship_display', read_only=True
+    )
+
+    class Meta:
+        model = EmergencyContact
+        fields = [
+            'id',
+            'full_name',
+            'relationship',
+            'relationship_display',
+            'phone_number',
+            'email',
+            'is_primary',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_phone_number(self, value):
+        if not value:
+            raise serializers.ValidationError("Phone number is required.")
+
+        # Sanitize spaces, hyphens, and brackets
+        cleaned_phone = value.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+        return cleaned_phone  # 🚀 FIX: Returned variable now matches definition

@@ -6,8 +6,13 @@ from .views import (
     SubmitKYCView,
     KYCDocumentUploadView,
     VerificationStatusView,
-    SubmitVerificationView
+    SubmitVerificationView,
+    EmergencyContactListCreateView,
+    EmergencyContactDetailView,
 )
+from django.conf import settings
+from django.conf.urls.static import static
+from django.urls import path, include
 
 urlpatterns = [
     # --- USER AUTH & ONBOARDING ROUTES ---
@@ -36,4 +41,11 @@ urlpatterns = [
 
     path('verification/status/', VerificationStatusView.as_view(), name='verification-status'),
     path('verification/submit/', SubmitVerificationView.as_view(), name='verification-submit'),
+
+    path('emergency-contacts/', EmergencyContactListCreateView.as_view(), name='emergency-contact-list'),
+    path('emergency-contacts/<uuid:contact_id>/', EmergencyContactDetailView.as_view(), name='emergency-contact-detail')
 ]
+
+# 🚀 REQUIRED to serve uploaded media files locally in development
+if settings.DEBUG:
+    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

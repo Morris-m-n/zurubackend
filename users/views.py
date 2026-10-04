@@ -33,6 +33,7 @@ from .serializers import (
 )
 
 from api.authentication import FirebaseAuthentication
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
 logger = logging.getLogger(__name__)
 
@@ -96,23 +97,65 @@ logger = logging.getLogger(__name__)
 #             raise exceptions.AuthenticationFailed(f'Invalid or expired Firebase token: {str(e)}')
 
 
-# --- API Views ---
+import json
+
 class UserProfileView(APIView):
     authentication_classes = [FirebaseAuthentication]
     permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get(self, request):
         """Returns full capability flags and profile status for the user."""
-        logger.info(f"[UserProfileView] Fetching profile for User: {request.user.username} (App: {request.app_client})")
+        logger.info(f"[UserProfileView] Fetching profile for User: {request.user.email}")
 
-        profile, created = UserProfile.objects.get_or_create(
+        profile, _ = UserProfile.objects.get_or_create(
             user=request.user,
             defaults={'firebase_uid': request.user.username}
         )
         
-        serializer = UserProfileSerializer(profile)
+        serializer = UserProfileSerializer(profile, context={'request': request})
+        
+        # 🚀 PRINT GET RESPONSE PAYLOAD TO CONSOLE
+        print("\n==================== [GET USER PROFILE PAYLOAD] ====================")
+        print(json.dumps(serializer.data, indent=2, default=str))
+        print("====================================================================\n")
+
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    def patch(self, request):
+        """
+        Handles partial profile updates (first_name, last_name, phone_number, profile_image).
+        Supports Retrofit @Multipart @PATCH requests.
+        """
+        logger.info(f"[UserProfileView] Updating profile for User: {request.user.email}")
+
+        profile, _ = UserProfile.objects.get_or_create(
+            user=request.user,
+            defaults={'firebase_uid': request.user.username}
+        )
+
+        serializer = UserProfileSerializer(
+            instance=profile,
+            data=request.data,
+            partial=True,
+            context={'request': request}
+        )
+
+        if serializer.is_valid():
+            serializer.save()
+            
+            # 🚀 PRINT PATCH RESPONSE PAYLOAD TO CONSOLE
+            print("\n==================== [PATCH USER PROFILE PAYLOAD] ====================")
+            print(json.dumps(serializer.data, indent=2, default=str))
+            print("======================================================================\n")
+
+            return Response(serializer.data, status=status.HTTP_200_OK)
+
+        logger.error(f"[UserProfileView] Update failed for User {request.user.email}: {serializer.errors}")
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+from django.db import IntegrityError
 
 class CompleteOnboardingView(APIView):
     authentication_classes = [FirebaseAuthentication]
@@ -121,28 +164,55 @@ class CompleteOnboardingView(APIView):
     def post(self, request):
         """
         Handles initial user identity profile completion or enabling Provider role capabilities.
+        Enforces strict phone number uniqueness across accounts.
         """
         target_role = request.data.get('target_role', 'CLIENT').upper()
+        raw_phone = request.data.get('phone_number')
 
         profile, _ = UserProfile.objects.get_or_create(
             user=request.user,
             defaults={'firebase_uid': request.user.username}
         )
 
-        # Update personal identity details on UserProfile
+        # 🚀 1. Sanitize & Validate Phone Number Uniqueness
+        if raw_phone:
+            # Clean spaces, hyphens, and formatting brackets
+            cleaned_phone = raw_phone.replace(" ", "").replace("-", "").replace("(", "").replace(")", "").strip()
+
+            # Check if another user profile is using this phone number
+            existing_phone_owner = UserProfile.objects.filter(phone_number=cleaned_phone).exclude(pk=profile.pk)
+            if existing_phone_owner.exists():
+                logger.warning(
+                    f"[CompleteOnboardingView] Phone conflict: '{cleaned_phone}' already registered to another account."
+                )
+                return Response(
+                    {"phone_number": ["An account with this phone number already exists."]},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
+            profile.phone_number = cleaned_phone
+
+        # 2. Update remaining profile details
         profile.first_name = request.data.get('first_name', profile.first_name)
         profile.last_name = request.data.get('last_name', profile.last_name)
-        profile.phone_number = request.data.get('phone_number', profile.phone_number)
         profile.country = request.data.get('country', profile.country)
 
-        # Update role access flags
+        # 3. Update role access flags
         if target_role == 'PROVIDER':
             profile.is_provider = True
         else:
             profile.is_client = True
 
         profile.is_profile_complete = True
-        profile.save()
+
+        # 4. Save with DB IntegrityError handling as a safety fallback
+        try:
+            profile.save()
+        except IntegrityError:
+            return Response(
+                {"phone_number": ["An account with this phone number already exists."]},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         logger.info(
             f"[CompleteOnboardingView] Profile saved for UID: {request.user.username}. "
@@ -155,7 +225,6 @@ class CompleteOnboardingView(APIView):
             "is_provider": profile.is_provider,
             "is_profile_complete": True
         }, status=status.HTTP_200_OK)
-
 
 class ProviderProfileSetupView(APIView):
     authentication_classes = [FirebaseAuthentication]
@@ -541,3 +610,92 @@ class SubmitVerificationView(APIView):
         
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
+
+
+import logging
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
+
+from .models import UserProfile, EmergencyContact
+from .serializers import EmergencyContactSerializer
+
+logger = logging.getLogger(__name__)
+
+
+class EmergencyContactListCreateView(APIView):
+    authentication_classes = [FirebaseAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        """Lists all emergency contacts registered for the authenticated user."""
+        profile, _ = UserProfile.objects.get_or_create(
+            user=request.user,
+            defaults={'firebase_uid': request.user.username}
+        )
+        contacts = profile.emergency_contacts.all()
+        serializer = EmergencyContactSerializer(contacts, many=True, context={'request': request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        """Adds a new emergency contact for the user."""
+        profile, _ = UserProfile.objects.get_or_create(
+            user=request.user,
+            defaults={'firebase_uid': request.user.username}
+        )
+
+        serializer = EmergencyContactSerializer(data=request.data, context={'request': request})
+        if serializer.is_valid():
+            # Automatically assign primary flag if this is the user's first contact
+            is_first = not profile.emergency_contacts.exists()
+            serializer.save(
+                user_profile=profile,
+                is_primary=serializer.validated_data.get('is_primary', is_first)
+            )
+            logger.info(f"[EmergencyContact] Created contact for User: {request.user.email}")
+            return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class EmergencyContactDetailView(APIView):
+    authentication_classes = [FirebaseAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get_contact(self, request, contact_id):
+        profile = get_object_or_404(UserProfile, user=request.user)
+        return get_object_or_404(EmergencyContact, id=contact_id, user_profile=profile)
+
+    def get(self, request, contact_id):
+        """Retrieves a single emergency contact by ID."""
+        contact = self._get_contact(request, contact_id)
+        serializer = EmergencyContactSerializer(contact, context={'request': request})
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request, contact_id):
+        """Updates details of an existing emergency contact."""
+        contact = self._get_contact(request, contact_id)
+        serializer = EmergencyContactSerializer(
+            instance=contact,
+            data=request.data,
+            partial=True,
+            context={'request': request}
+        )
+        if serializer.is_valid():
+            serializer.save()
+            logger.info(f"[EmergencyContact] Updated contact {contact_id} for User: {request.user.email}")
+            return Response(serializer.data, status=status.HTTP_200_OK)
+
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def delete(self, request, contact_id):
+        """Deletes an emergency contact."""
+        contact = self._get_contact(request, contact_id)
+        contact.delete()
+        logger.info(f"[EmergencyContact] Deleted contact {contact_id} for User: {request.user.email}")
+        return Response(
+            {"message": "Emergency contact deleted successfully."},
+            status=status.HTTP_204_NO_CONTENT
+        )
+
