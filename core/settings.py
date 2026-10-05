@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     'notifications',
     'providers',
     'services',
+    'search',
 ]
 
 MIDDLEWARE = [
@@ -193,3 +194,6 @@ FILE_UPLOAD_HANDLERS = [
     "django.core.files.uploadhandler.MemoryFileUploadHandler",
     "django.core.files.uploadhandler.TemporaryFileUploadHandler",
 ]
+
+
+GOOGLE_MAPS_API_KEY = "AIzaSyBdegfHXQehghP3ixV9X0hvnZeocNSMya4"

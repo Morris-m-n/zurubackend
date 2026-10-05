@@ -562,4 +562,4 @@ class EmergencyContactSerializer(serializers.ModelSerializer):
 
         # Sanitize spaces, hyphens, and brackets
         cleaned_phone = value.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
-        return cleaned_phone  # 🚀 FIX: Returned variable now matches definition
+        return cleaned_phone

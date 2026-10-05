@@ -7,6 +7,7 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.routers import DefaultRouter
 from ranged_fileresponse import RangedFileResponse
 
+from search.views import GlobalSearchView  # 👈 Import search view
 from .views import (
     StayServiceViewSet,
     RideServiceViewSet,
@@ -43,11 +44,15 @@ router.register(r"gos", GoServiceViewSet, basename="go-service")
 router.register(r"media", ServiceMediaViewSet, basename="service-media")
 
 urlpatterns = [
+    # Global Homepage Map & Bottom Sheet Search
+    path("search/", GlobalSearchView.as_view(), name="global-search"),
+
     # Match ONLY static media file GET requests (e.g., /services/media/2026/09/video.mp4)
-    # The end-of-line anchor ($) ensures /api/services/media/ passes through to the DRF Router!
     re_path(r"^services/media/(?P<path>.*\..+)$", media_stream_view, name="media-stream"),
     
-    # API endpoints handled by DRF Router
-    path("", include(router.urls)),
+    # Provider summary endpoint
     path("provider/my-services/", ProviderServicesSummaryView.as_view(), name="my-services-summary"),
+
+    # API endpoints handled by DRF Router (must be last)
+    path("", include(router.urls)),
 ]
