@@ -294,6 +294,7 @@ def service_detail(request, service_type, pk):
     }
     return render(request, "admin_portal/service_detail.html", context)
 
+from django.shortcuts import render, redirect, get_object_or_404
 
 @staff_member_required
 def approve_service(request, service_type, pk):
@@ -332,7 +333,7 @@ def approve_service(request, service_type, pk):
 
 
 
-    from django.shortcuts import render, get_object_or_404, redirect
+from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib import messages
 from django.db import transaction

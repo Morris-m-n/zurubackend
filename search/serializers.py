@@ -20,6 +20,10 @@ class UnifiedServiceSearchResultSerializer(serializers.Serializer):
     pillar_details = serializers.SerializerMethodField()
 
     def get_pillar_details(self, obj):
+        # Support dict mapping for dynamically formatted dictionaries passing through views
+        if isinstance(obj, dict):
+            return obj.get("pillar_details", {})
+            
         model_name = obj.__class__.__name__
         if model_name == "StayService":
             return {
@@ -46,6 +50,25 @@ class UnifiedServiceSearchResultSerializer(serializers.Serializer):
         return {}
 
 
+class NearbyServicesSerializer(serializers.Serializer):
+    """
+    Sub-segment dedicated to services strictly located within the 
+    defined geographical boundaries (e.g., inside 35-60km of Nairobi/the search anchor).
+    """
+    stays = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+    go = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+    rides = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+
+
+class CrossSellPillarsSerializer(serializers.Serializer):
+    """
+    Recommended services outside the primary search intent to spark exploration.
+    """
+    stays = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+    go = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+    rides = UnifiedServiceSearchResultSerializer(many=True, required=False, default=list)
+
+
 class GlobalSearchResponseSerializer(serializers.Serializer):
     query = serializers.CharField()
     location_searched = serializers.CharField(allow_null=True)
@@ -54,4 +77,9 @@ class GlobalSearchResponseSerializer(serializers.Serializer):
     
     # Payload segments for Map and Bottom Sheet
     primary_results = UnifiedServiceSearchResultSerializer(many=True)
-    cross_sell = serializers.DictField(help_text="Cross-pillar recommendations for bottom sheet promotion")
+    
+    # 🌟 NEW: Targeted nearby listings for maps/interactive highlights
+    nearby_services = NearbyServicesSerializer()
+    
+    # Recommended non-primary items
+    cross_sell = CrossSellPillarsSerializer()
