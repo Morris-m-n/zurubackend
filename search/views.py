@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 import requests
 from django.conf import settings
+from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.db.models import Q
 
@@ -21,6 +22,7 @@ from rest_framework.views import APIView
 from services.models import (
     GoService,
     RideService,
+    ServiceMedia,
     ServiceStatus,
     StayService,
 )
@@ -229,6 +231,15 @@ class GlobalSearchView(APIView):
             for pillar, _m, key, _s in PILLAR_CONFIG
         }
 
+        # 5b. Attach cover images to every item that will be returned
+        #     (one query per pillar instead of one per item)
+        final_items = list(primary)
+        for group in nearby.values():
+            final_items += group
+        for group in cross_sell.values():
+            final_items += group
+        self._attach_cover_images(final_items, request)
+
         logger.info(
             "GlobalSearch q=%r pillar=%s terms=%s center=%s(%s) primary=%d",
             raw_query, parsed.pillar, terms, center, center_source, len(primary),
@@ -242,7 +253,7 @@ class GlobalSearchView(APIView):
                 )
 
         # 6. Build response
-        detail_serializer = UnifiedServiceSearchResultSerializer()
+        detail_serializer = UnifiedServiceSearchResultSerializer(context={"request": request})
         fmt = lambda items: [self._format_item(i, detail_serializer) for i in items]  # noqa: E731
 
         response_data = {
@@ -255,9 +266,33 @@ class GlobalSearchView(APIView):
             "cross_sell": {k: fmt(v) for k, v in cross_sell.items()},
         }
 
+        # --- DEBUG: what we are about to hand to the serializer ---
+        if response_data["primary_results"]:
+            first = response_data["primary_results"][0]
+            print("[IMG-DEBUG] BEFORE serializer, first primary result:", flush=True)
+            print(f"[IMG-DEBUG]   keys={list(first.keys())}", flush=True)
+            print(f"[IMG-DEBUG]   cover_image_url={first.get('cover_image_url')}", flush=True)
+            print(f"[IMG-DEBUG]   pillar_details.image_url={first['pillar_details'].get('image_url')}", flush=True)
+        else:
+            print("[IMG-DEBUG] BEFORE serializer: primary_results is EMPTY", flush=True)
+
         serializer = GlobalSearchResponseSerializer(data=response_data)
         serializer.is_valid(raise_exception=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+
+        # --- DEBUG: what survives the serializer ---
+        out = serializer.data
+        if out.get("primary_results"):
+            first_out = out["primary_results"][0]
+            print("[IMG-DEBUG] AFTER serializer, first primary result:", flush=True)
+            print(f"[IMG-DEBUG]   keys={list(first_out.keys())}", flush=True)
+            print(f"[IMG-DEBUG]   cover_image_url={first_out.get('cover_image_url', '<<MISSING>>')}", flush=True)
+            pd = first_out.get("pillar_details") or {}
+            print(f"[IMG-DEBUG]   pillar_details.image_url={pd.get('image_url', '<<MISSING>>')}", flush=True)
+
+        return Response(
+            GlobalSearchResponseSerializer(response_data).data,
+            status=status.HTTP_200_OK,
+        )
 
     # ------------------------------------------------------------------
     # Parameter parsing
@@ -626,11 +661,84 @@ class GlobalSearchView(APIView):
         return primary, cross_sell
 
     # ------------------------------------------------------------------
+    # Cover images (batched)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _attach_cover_images(items, request) -> None:
+        print(f"[IMG-DEBUG] _attach_cover_images called with {len(items)} items", flush=True)
+        if not items:
+            return
+
+        by_model = defaultdict(list)
+        for item in items:
+            item.cover_image_url = None  # safe default
+            by_model[type(item)].append(item)
+
+        for model_cls, group in by_model.items():
+            try:
+                content_type = ContentType.objects.get_for_model(model_cls)
+                ids = {item.id for item in group}
+                print(
+                    f"[IMG-DEBUG] {model_cls.__name__}: content_type={content_type} "
+                    f"(id={content_type.id}), {len(ids)} ids, sample id types="
+                    f"{[type(i).__name__ for i in list(ids)[:2]]}",
+                    flush=True,
+                )
+
+                media_qs = (
+                    ServiceMedia.objects.filter(content_type=content_type, object_id__in=ids)
+                    .order_by("-is_cover", "display_order", "-created_at")
+                )
+                media_rows = list(media_qs)
+                print(f"[IMG-DEBUG] {model_cls.__name__}: {len(media_rows)} ServiceMedia rows found", flush=True)
+
+                # Also check what exists for this content type at all
+                total_for_ct = ServiceMedia.objects.filter(content_type=content_type).count()
+                sample = ServiceMedia.objects.filter(content_type=content_type).values_list("object_id", flat=True)[:3]
+                print(
+                    f"[IMG-DEBUG] {model_cls.__name__}: {total_for_ct} total media rows for this content type, "
+                    f"sample object_ids={list(sample)}",
+                    flush=True,
+                )
+
+                first_media = {}
+                for media in media_rows:
+                    key = str(media.object_id)
+                    print(
+                        f"[IMG-DEBUG]   media id={media.id} object_id={key} "
+                        f"is_cover={getattr(media, 'is_cover', None)} "
+                        f"file={'<empty>' if not media.file else media.file.name}",
+                        flush=True,
+                    )
+                    if key not in first_media and media.file:
+                        first_media[key] = media
+
+                for item in group:
+                    media = first_media.get(str(item.id))
+                    if media:
+                        url = media.file.url
+                        item.cover_image_url = request.build_absolute_uri(url) if request else url
+                    print(
+                        f"[IMG-DEBUG] {model_cls.__name__} {item.id} '{item.title}' -> "
+                        f"{item.cover_image_url}",
+                        flush=True,
+                    )
+            except Exception:
+                import traceback
+                print(f"[IMG-DEBUG] EXCEPTION for {model_cls.__name__}:\n{traceback.format_exc()}", flush=True)
+                logger.exception("Failed to attach cover images for %s", model_cls.__name__)
+
+    # ------------------------------------------------------------------
     # Formatting
     # ------------------------------------------------------------------
     @staticmethod
     def _format_item(item, detail_serializer):
         distance = getattr(item, "calculated_distance_km", None)
+        cover_url = getattr(item, "cover_image_url", None)
+
+        pillar_details = dict(detail_serializer.get_pillar_details(item) or {})
+        pillar_details["image_url"] = cover_url
+
         return {
             "id": str(item.id),
             "pillar": getattr(item, "pillar_type", "STAY"),
@@ -646,7 +754,6 @@ class GlobalSearchView(APIView):
             "category": getattr(item, "category", ""),
             "distance_km": round(distance, 2) if distance is not None else None,
             "score": getattr(item, "score", 0.0),
-            "pillar_details": detail_serializer.get_pillar_details(item),
+            "cover_image_url": cover_url,
+            "pillar_details": pillar_details,
         }
-
-# 0728000111

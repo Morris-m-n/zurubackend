@@ -13,7 +13,9 @@ from .views import (
     RideServiceViewSet,
     GoServiceViewSet,
     ServiceMediaViewSet,
+    AreaServicesViewSet,  # 👈 Import AreaServicesViewSet
     ProviderServicesSummaryView,
+    PublicServiceDetailView,
 )
 
 @csrf_exempt
@@ -42,6 +44,7 @@ router.register(r"stays", StayServiceViewSet, basename="stay-service")
 router.register(r"rides", RideServiceViewSet, basename="ride-service")
 router.register(r"gos", GoServiceViewSet, basename="go-service")
 router.register(r"media", ServiceMediaViewSet, basename="service-media")
+router.register(r"area", AreaServicesViewSet, basename="area-services")  # 👈 Register AreaServicesViewSet
 
 urlpatterns = [
     # Global Homepage Map & Bottom Sheet Search
@@ -52,6 +55,8 @@ urlpatterns = [
     
     # Provider summary endpoint
     path("provider/my-services/", ProviderServicesSummaryView.as_view(), name="my-services-summary"),
+
+    path("detail/<uuid:service_id>/", PublicServiceDetailView.as_view(), name="public-service-detail"),
 
     # API endpoints handled by DRF Router (must be last)
     path("", include(router.urls)),

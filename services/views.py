@@ -296,3 +296,222 @@ class ProviderServicesSummaryView(APIView):
             "ride_services": RideServiceSerializer(rides, many=True, context={'request': request}).data,
             "go_services": GoServiceSerializer(gos, many=True, context={'request': request}).data,
         }, status=status.HTTP_200_OK)
+
+
+
+
+
+
+
+
+
+
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import permissions, status, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from search.serializers import UnifiedServiceSearchResultSerializer
+from services.models import GoService, RideService, ServiceMedia, StayService
+
+
+class AreaServicesViewSet(viewsets.ViewSet):
+    """
+    Public API ViewSet for querying active services (Stays, Rides, Go) 
+    within a map viewport or radius.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def _filter_by_area(self, queryset, sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km):
+        """Helper method to apply bounding box or radius coordinate filters."""
+        # 1. Bounding Box Filter (Map Pan/Zoom)
+        if all([sw_lat, sw_lng, ne_lat, ne_lng]):
+            return queryset.filter(
+                latitude__gte=sw_lat,
+                latitude__lte=ne_lat,
+                longitude__gte=sw_lng,
+                longitude__lte=ne_lng,
+            )
+        # 2. Point + Radius Filter (Initial GPS / Center)
+        elif lat is not None and lng is not None:
+            lat_delta = radius_km / 111.0
+            lng_delta = radius_km / (111.0 * max(abs(lat), 1e-5))
+
+            return queryset.filter(
+                latitude__gte=lat - lat_delta,
+                latitude__lte=lat + lat_delta,
+                longitude__gte=lng - lng_delta,
+                longitude__lte=lng + lng_delta,
+            )
+        return queryset
+
+    def _get_cover_image(self, item, request=None):
+        """Helper to retrieve cover image URL for a service model instance."""
+        try:
+            content_type = ContentType.objects.get_for_model(item)
+            media = ServiceMedia.objects.filter(
+                content_type=content_type, 
+                object_id=item.id
+            ).order_by("-is_cover", "display_order", "-created_at").first()
+
+            if media and media.file:
+                if request is not None:
+                    return request.build_absolute_uri(media.file.url)
+                return media.file.url
+        except Exception:
+            pass
+        return None
+
+    def _format_item(self, item, pillar_name, detail_serializer, request=None):
+        cover_url = self._get_cover_image(item, request=request)
+        
+        # Ensure serializer context carries request if needed
+        if request and not detail_serializer.context.get("request"):
+            detail_serializer.context["request"] = request
+            
+        pillar_details = detail_serializer.get_pillar_details(item)
+        pillar_details["image_url"] = cover_url  # 👈 Injects cover image URL
+
+        return {
+            "id": str(item.id),
+            "pillar": pillar_name,
+            "title": item.title,
+            "tagline": getattr(item, "tagline", None),
+            "city_county": getattr(item, "city_county", ""),
+            "latitude": float(item.latitude) if item.latitude is not None else None,
+            "longitude": float(item.longitude) if item.longitude is not None else None,
+            "base_price": item.base_price,
+            "currency": getattr(item, "currency", "KES"),
+            "rate_unit": getattr(item, "rate_unit", "PER_NIGHT"),
+            "is_featured": getattr(item, "is_featured", False),
+            "category": getattr(item, "category", ""),
+            "distance_km": None,
+            "score": 100.0,
+            "cover_image_url": cover_url,  # 👈 Root level cover image URL
+            "pillar_details": pillar_details,
+        }
+
+    @action(detail=False, methods=["get"], url_path="in-area")
+    def services_in_area(self, request):
+        """
+        GET /api/services/area/in-area/?sw_lat=...&sw_lng=...&ne_lat=...&ne_lng=...
+        GET /api/services/area/in-area/?lat=...&lng=...&radius=10
+        """
+        try:
+            sw_lat = float(request.query_params["sw_lat"]) if "sw_lat" in request.query_params else None
+            sw_lng = float(request.query_params["sw_lng"]) if "sw_lng" in request.query_params else None
+            ne_lat = float(request.query_params["ne_lat"]) if "ne_lat" in request.query_params else None
+            ne_lng = float(request.query_params["ne_lng"]) if "ne_lng" in request.query_params else None
+
+            lat = float(request.query_params["lat"]) if "lat" in request.query_params else None
+            lng = float(request.query_params["lng"]) if "lng" in request.query_params else None
+            radius_km = float(request.query_params.get("radius", 10.0))
+        except ValueError:
+            return Response(
+                {"error": "Invalid location or bounding box parameters."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Query approved items across all three service models
+        stays_qs = self._filter_by_area(
+            StayService.objects.filter(status="APPROVED"),
+            sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
+        )
+        rides_qs = self._filter_by_area(
+            RideService.objects.filter(status="APPROVED"),
+            sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
+        )
+        go_qs = self._filter_by_area(
+            GoService.objects.filter(status="APPROVED"),
+            sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
+        )
+
+        detail_serializer = UnifiedServiceSearchResultSerializer(context={"request": request})
+
+        # 🌟 Formatted items with request passed down for absolute URLs
+        stays_data = [self._format_item(item, "STAY", detail_serializer, request=request) for item in stays_qs]
+        rides_data = [self._format_item(item, "RIDE", detail_serializer, request=request) for item in rides_qs]
+        go_data = [self._format_item(item, "GO", detail_serializer, request=request) for item in go_qs]
+
+        all_primary = stays_data + rides_data + go_data
+
+        # Calculate central point for map_center response
+        center_lat = lat or ((sw_lat + ne_lat) / 2.0 if sw_lat is not None and ne_lat is not None else -1.286389)
+        center_lng = lng or ((sw_lng + ne_lng) / 2.0 if sw_lng is not None and ne_lng is not None else 36.817223)
+
+        return Response({
+            "query": "area_search",
+            "location_searched": None,
+            "detected_pillar": "ALL",
+            "map_center": {
+                "lat": center_lat,
+                "lng": center_lng,
+            },
+            "primary_results": all_primary,
+            "nearby_services": {
+                "stays": stays_data,
+                "rides": rides_data,
+                "go": go_data,
+            },
+            "cross_sell": {
+                "stays": [],
+                "rides": [],
+                "go": []
+            }
+        })
+
+
+
+
+
+
+
+
+
+
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+from services.models import StayService, RideService, GoService, ServiceStatus
+from services.serializers import (
+    StayServiceSerializer,
+    RideServiceSerializer,
+    GoServiceSerializer,
+)
+
+class PublicServiceDetailView(APIView):
+    """
+    Public API endpoint to retrieve full details for a single service by ID.
+    GET /api/services/detail/<uuid:service_id>/
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, service_id, *args, **kwargs):
+        service, serializer_cls, pillar_name = self._resolve_service(service_id)
+
+        if not service:
+            return Response(
+                {"detail": "Service not found or is no longer available."},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = serializer_cls(service, context={"request": request})
+        data = serializer.data
+        data["pillar"] = pillar_name  # Injected so the Android app knows which UI specs layout to render
+
+        return Response(data, status=status.HTTP_200_OK)
+
+    def _resolve_service(self, service_id):
+        pillars = [
+            (StayService, StayServiceSerializer, "STAY"),
+            (RideService, RideServiceSerializer, "RIDE"),
+            (GoService, GoServiceSerializer, "GO"),
+        ]
+        for model_cls, serializer_cls, pillar_name in pillars:
+            try:
+                service = model_cls.objects.get(id=service_id, status=ServiceStatus.APPROVED)
+                return service, serializer_cls, pillar_name
+            except model_cls.DoesNotExist:
+                continue
+        return None, None, None
