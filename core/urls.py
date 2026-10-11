@@ -11,6 +11,8 @@ urlpatterns = [
     path('api/notifications/', include('notifications.urls', namespace='notifications')),
     path('api/providers/', include('providers.urls')),
     path('api/services/', include('services.urls')),
+    path('api/bookings/', include('bookings.urls')),
+
 ]
 
 if settings.DEBUG:
