@@ -1,7 +1,13 @@
 from django.urls import path
-from .views import paystack_webhook_view, CreateBookingAndPayView
+from django.views.decorators.csrf import csrf_exempt
+from .views import CreateBookingAndPayView, PaystackWebhookView, paystack_callback_redirect
 
 urlpatterns = [
+    # Full URL: POST /api/bookings/create/
     path('create/', CreateBookingAndPayView.as_view(), name='booking-create-pay'),
-    path('api/v1/payments/paystack/webhook/', paystack_webhook_view, name='paystack-webhook'),
+
+    # Full URL: POST /api/bookings/paystack/webhook/
+    path('paystack/webhook/', csrf_exempt(PaystackWebhookView.as_view()), name='paystack-webhook'),
+
+    path('paystack_callback_redirect/', paystack_callback_redirect, name='paystack_callback_redirect'),
 ]

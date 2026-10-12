@@ -293,13 +293,13 @@ class RideLegDetail(models.Model):
         help_text="Human-readable pickup address or landmark name."
     )
     pickup_latitude = models.DecimalField(
-        max_digits=9, 
-        decimal_places=6,
+        max_digits=12, 
+        decimal_places=8,
         help_text="Pickup point latitude coordinate."
     )
     pickup_longitude = models.DecimalField(
-        max_digits=9, 
-        decimal_places=6,
+        max_digits=12, 
+        decimal_places=8,
         help_text="Pickup point longitude coordinate."
     )
     pickup_datetime = models.DateTimeField(
@@ -312,13 +312,13 @@ class RideLegDetail(models.Model):
         help_text="Human-readable dropoff address or landmark name."
     )
     dropoff_latitude = models.DecimalField(
-        max_digits=9, 
-        decimal_places=6,
+        max_digits=12, 
+        decimal_places=8,
         help_text="Dropoff point latitude coordinate."
     )
     dropoff_longitude = models.DecimalField(
-        max_digits=9, 
-        decimal_places=6,
+        max_digits=12, 
+        decimal_places=8,
         help_text="Dropoff point longitude coordinate."
     )
 
@@ -335,7 +335,6 @@ class RideLegDetail(models.Model):
 
     def __str__(self):
         return f"Ride Details ({self.pickup_address} -> {self.dropoff_address}) - Leg {self.leg.id}"
-
 
 class GoLegDetail(models.Model):
     """

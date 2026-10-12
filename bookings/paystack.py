@@ -8,10 +8,6 @@ class PaystackPaymentService:
 
     @classmethod
     def initialize_booking_payment(cls, booking, user_email):
-        """
-        Initializes direct Paystack checkout collection to Zuru platform account.
-        Payouts to providers will be processed separately via the Paystack Transfers API.
-        """
         headers = {
             "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
             "Content-Type": "application/json"
@@ -20,12 +16,15 @@ class PaystackPaymentService:
         # Convert total KES amount to subunits (cents)
         amount_in_cents = int(booking.total_amount * 100)
 
+        # 🌟 Persistent Localtunnel callback URL
+        callback_url = "https://zuru-api-dev.loca.lt/api/bookings/paystack_callback_redirect/"
+
         payload = {
             "email": user_email,
             "amount": amount_in_cents,
             "currency": "KES",
             "reference": booking.reference_code,
-            "callback_url": "zuru://checkout/success", # Deep-link callback for Android App
+            "callback_url": callback_url,
             "metadata": {
                 "booking_id": str(booking.id),
                 "customer_id": str(booking.customer.id),

@@ -1,18 +1,28 @@
 import uuid
 import secrets
-from django.db import transaction
-from rest_framework import serializers
-# from services.models import Service  # Assuming Service is in services app
-from .models import Booking, TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
 from decimal import Decimal
+from datetime import datetime
+from django.db import transaction
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import serializers
+
+from services.models import StayService, RideService, GoService
+from .models import Booking, TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
+
 
 class StayLegDetailSerializer(serializers.ModelSerializer):
+    """Serializer for STAY pillar parameters."""
     class Meta:
         model = StayLegDetail
         fields = ['check_in_date', 'check_out_date', 'guests_count', 'rooms_count', 'special_requests']
 
 
 class RideLegDetailSerializer(serializers.ModelSerializer):
+    """
+    Serializer for RIDE pillar parameters.
+    Rounds latitude and longitude to 6 decimal places to guarantee clean 
+    compatibility with DecimalField formatting (~10cm precision).
+    """
     class Meta:
         model = RideLegDetail
         fields = [
@@ -21,19 +31,28 @@ class RideLegDetailSerializer(serializers.ModelSerializer):
             'passengers_count', 'driver_notes'
         ]
 
+    def validate(self, data):
+        # Round GPS coordinates to 6 decimal places to prevent DecimalField overflow errors
+        for field in ['pickup_latitude', 'pickup_longitude', 'dropoff_latitude', 'dropoff_longitude']:
+            if field in data and data[field] is not None:
+                data[field] = round(Decimal(str(data[field])), 6)
+        return data
+
 
 class GoLegDetailSerializer(serializers.ModelSerializer):
+    """Serializer for GO pillar parameters."""
     class Meta:
         model = GoLegDetail
         fields = ['scheduled_date', 'time_slot', 'participants_count', 'addons_selected']
 
 
 class TripLegInputSerializer(serializers.Serializer):
+    """Input serializer for validating individual trip leg items sent from the frontend."""
     service_id = serializers.UUIDField()
     pillar = serializers.ChoiceField(choices=TripLeg.Pillar.choices)
     is_primary = serializers.BooleanField(default=False)
     
-    # Nested detail objects matching Compose state
+    # Optional nested detail payloads corresponding to the selected pillar
     stay_details = StayLegDetailSerializer(required=False, allow_null=True)
     ride_details = RideLegDetailSerializer(required=False, allow_null=True)
     go_details = GoLegDetailSerializer(required=False, allow_null=True)
@@ -49,17 +68,15 @@ class TripLegInputSerializer(serializers.Serializer):
         return data
 
 
-import uuid
-import secrets
-from django.db import transaction
-from django.contrib.contenttypes.models import ContentType
-from rest_framework import serializers
-
-from services.models import StayService, RideService, GoService
-from .models import Booking, TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
-
-
 class CreateBookingSerializer(serializers.Serializer):
+    """
+    Master serializer for constructing a complete multi-pillar booking.
+    
+    Performs price calculations based on duration and unit count:
+    - STAY: base_price * number of nights
+    - GO: base_price * number of participants
+    - RIDE: base_price (flat rate/trip fee)
+    """
     legs = TripLegInputSerializer(many=True, allow_empty=False)
 
     def create(self, validated_data):
@@ -67,26 +84,29 @@ class CreateBookingSerializer(serializers.Serializer):
         legs_input = validated_data['legs']
 
         with transaction.atomic():
+            # 1. Generate unique reference code
             ref_code = f"ZURU-{secrets.token_hex(4).upper()}"
 
+            # 2. Instantiate master booking row
             booking = Booking.objects.create(
                 reference_code=ref_code,
                 customer=user,
-                total_amount=0,
-                platform_commission=0,
-                provider_payout_total=0,
+                total_amount=Decimal('0.00'),
+                platform_commission=Decimal('0.00'),
+                provider_payout_total=Decimal('0.00'),
                 status=Booking.Status.PENDING
             )
 
-            total_booking_price = 0
+            total_booking_price = Decimal('0.00')
 
-            # Map pillar string to concrete model class
+            # Map pillar choice string to concrete service model
             PILLAR_MODEL_MAP = {
                 'STAY': StayService,
                 'RIDE': RideService,
                 'GO': GoService,
             }
 
+            # 3. Create individual TripLegs & attached Pillar details
             for leg_data in legs_input:
                 pillar = leg_data['pillar']
                 service_id = leg_data['service_id']
@@ -96,27 +116,44 @@ class CreateBookingSerializer(serializers.Serializer):
                     raise serializers.ValidationError({"pillar": f"Invalid pillar '{pillar}'."})
 
                 try:
-                    # Look up service in the concrete table (Stay, Ride, or Go)
                     service_instance = model_cls.objects.select_related('organization').get(id=service_id)
                 except model_cls.DoesNotExist:
                     raise serializers.ValidationError({"service_id": f"{pillar} Service '{service_id}' not found."})
 
-                unit_price = service_instance.base_price
+                unit_price = Decimal(str(service_instance.base_price))
                 leg_price = unit_price
 
-                # Create TripLeg using Generic Foreign Key
+                # Calculate specific line-item total depending on pillar context
+                if pillar == TripLeg.Pillar.STAY:
+                    stay_data = leg_data['stay_details']
+                    check_in = stay_data['check_in_date']
+                    check_out = stay_data['check_out_date']
+                    nights = (check_out - check_in).days
+                    if nights < 1:
+                        nights = 1
+                    leg_price = unit_price * Decimal(str(nights))
+
+                elif pillar == TripLeg.Pillar.GO:
+                    go_data = leg_data['go_details']
+                    participants = go_data.get('participants_count', 1)
+                    leg_price = unit_price * Decimal(str(participants))
+
+                elif pillar == TripLeg.Pillar.RIDE:
+                    leg_price = unit_price
+
+                # Instantiate TripLeg using Generic Foreign Key
                 trip_leg = TripLeg.objects.create(
                     booking=booking,
                     content_type=ContentType.objects.get_for_model(model_cls),
                     object_id=service_instance.id,
-                    provider=service_instance.organization, # Mapped from organization on BaseService
+                    provider=service_instance.organization,
                     pillar=pillar,
                     is_primary=leg_data.get('is_primary', False),
                     unit_base_price=unit_price,
                     leg_total_price=leg_price
                 )
 
-                # Save pillar-specific detail records
+                # Persist detail row
                 if pillar == TripLeg.Pillar.STAY:
                     StayLegDetail.objects.create(leg=trip_leg, **leg_data['stay_details'])
                 elif pillar == TripLeg.Pillar.RIDE:
@@ -126,10 +163,9 @@ class CreateBookingSerializer(serializers.Serializer):
 
                 total_booking_price += leg_price
 
-            # Change from float (0.10) to Decimal('0.10')
+            # 4. Calculate Financial Split (10% Zuru commission / 90% Provider payout)
             platform_commission = total_booking_price * Decimal('0.10')
             provider_share = total_booking_price * Decimal('0.90')
-
 
             booking.total_amount = total_booking_price
             booking.platform_commission = platform_commission
