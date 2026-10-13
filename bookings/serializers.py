@@ -14,6 +14,12 @@ from services.serializers import (
 )
 from .models import Booking, TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
 
+# Import Modular Price Calculators
+from .services.calculators.base import BasePriceCalculator
+from .services.calculators.ride_calculator import RidePriceCalculator
+from .services.calculators.stay_calculator import StayPriceCalculator
+from .services.calculators.go_calculator import GoPriceCalculator
+
 
 # ==============================================================================
 # 1. PILLAR LEG DETAILS SERIALIZERS
@@ -56,7 +62,6 @@ class RideLegDetailSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, data):
-        # Round GPS coordinates to 6 decimal places to prevent DecimalField overflow errors
         for field in ['pickup_latitude', 'pickup_longitude', 'dropoff_latitude', 'dropoff_longitude']:
             if field in data and data[field] is not None:
                 data[field] = round(Decimal(str(data[field])), 6)
@@ -75,10 +80,6 @@ class GoLegDetailSerializer(serializers.ModelSerializer):
 # ==============================================================================
 
 class TripLegSerializer(serializers.ModelSerializer):
-    """
-    Readout serializer for individual TripLegs.
-    Pulls concrete service details (title, cover image, address, base price) directly.
-    """
     provider_name = serializers.CharField(source="provider.business_name", read_only=True)
     service_summary = serializers.SerializerMethodField()
     pillar_details = serializers.SerializerMethodField()
@@ -104,18 +105,14 @@ class TripLegSerializer(serializers.ModelSerializer):
         if not service_instance:
             return None
 
-        # Resolve primary image/media URL if present
         request = self.context.get('request')
-        media_list = getattr(service_instance, 'media', None)
-        cover_image_url = None
-        
-        # Pull media list dynamically from generic relation
         content_type = ContentType.objects.get_for_model(service_instance)
         first_media = ServiceMedia.objects.filter(
             content_type=content_type, 
             object_id=service_instance.id
         ).first()
 
+        cover_image_url = None
         if first_media and first_media.file:
             cover_image_url = request.build_absolute_uri(first_media.file.url) if request else first_media.file.url
 
@@ -140,11 +137,8 @@ class TripLegSerializer(serializers.ModelSerializer):
             return GoLegDetailSerializer(obj.go_details).data
         return None
 
+
 class BookingDetailSerializer(serializers.ModelSerializer):
-    """
-    Readout serializer for fetching a complete Master Booking by reference code.
-    Includes all attached polymorphic trip legs and rendered service media.
-    """
     customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
     customer_email = serializers.EmailField(source="customer.email", read_only=True)
     legs = TripLegSerializer(many=True, read_only=True)
@@ -172,7 +166,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
 
 
 # ==============================================================================
-# 3. BOOKING CREATION SERIALIZERS
+# 3. BOOKING CREATION SERIALIZERS (INTEGRATED WITH CALCULATOR STRATEGIES)
 # ==============================================================================
 
 class TripLegInputSerializer(serializers.Serializer):
@@ -180,8 +174,14 @@ class TripLegInputSerializer(serializers.Serializer):
     service_id = serializers.UUIDField()
     pillar = serializers.ChoiceField(choices=TripLeg.Pillar.choices)
     is_primary = serializers.BooleanField(default=False)
+    quote_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     
-    # Optional nested detail payloads corresponding to the selected pillar
+    # Optional parameters for direct backend calculation if quote_id isn't provided
+    distance_km = serializers.FloatField(required=False, allow_null=True)
+    duration_minutes = serializers.FloatField(required=False, allow_null=True)
+    rental_days = serializers.IntegerField(required=False, allow_null=True)
+
+    # Pillar detail payloads
     stay_details = StayLegDetailSerializer(required=False, allow_null=True)
     ride_details = RideLegDetailSerializer(required=False, allow_null=True)
     go_details = GoLegDetailSerializer(required=False, allow_null=True)
@@ -200,11 +200,7 @@ class TripLegInputSerializer(serializers.Serializer):
 class CreateBookingSerializer(serializers.Serializer):
     """
     Master serializer for constructing a complete multi-pillar booking.
-    
-    Performs price calculations based on duration and unit count:
-    - STAY: base_price * number of nights
-    - GO: base_price * number of participants
-    - RIDE: base_price (flat rate/trip fee)
+    Delegates all pricing logic directly to strategy calculators or cached Redis quotes.
     """
     legs = TripLegInputSerializer(many=True, allow_empty=False)
 
@@ -213,10 +209,8 @@ class CreateBookingSerializer(serializers.Serializer):
         legs_input = validated_data['legs']
 
         with transaction.atomic():
-            # 1. Generate unique reference code
             ref_code = f"ZURU-{secrets.token_hex(4).upper()}"
 
-            # 2. Instantiate master booking row
             booking = Booking.objects.create(
                 reference_code=ref_code,
                 customer=user,
@@ -228,17 +222,16 @@ class CreateBookingSerializer(serializers.Serializer):
 
             total_booking_price = Decimal('0.00')
 
-            # Map pillar choice string to concrete service model
             PILLAR_MODEL_MAP = {
                 'STAY': StayService,
                 'RIDE': RideService,
                 'GO': GoService,
             }
 
-            # 3. Create individual TripLegs & attached Pillar details
             for leg_data in legs_input:
                 pillar = leg_data['pillar']
                 service_id = leg_data['service_id']
+                quote_id = leg_data.get('quote_id')
                 model_cls = PILLAR_MODEL_MAP.get(pillar)
 
                 if not model_cls:
@@ -250,27 +243,46 @@ class CreateBookingSerializer(serializers.Serializer):
                     raise serializers.ValidationError({"service_id": f"{pillar} Service '{service_id}' not found."})
 
                 unit_price = Decimal(str(service_instance.base_price))
-                leg_price = unit_price
+                leg_price = Decimal('0.00')
 
-                # Calculate specific line-item total depending on pillar context
-                if pillar == TripLeg.Pillar.STAY:
-                    stay_data = leg_data['stay_details']
-                    check_in = stay_data['check_in_date']
-                    check_out = stay_data['check_out_date']
-                    nights = (check_out - check_in).days
-                    if nights < 1:
-                        nights = 1
-                    leg_price = unit_price * Decimal(str(nights))
+                # Option A: Claim locked quote from Redis cache
+                claimed_quote = None
+                if quote_id:
+                    claimed_quote = BasePriceCalculator.verify_and_claim_quote(quote_id)
 
-                elif pillar == TripLeg.Pillar.GO:
-                    go_data = leg_data['go_details']
-                    participants = go_data.get('participants_count', 1)
-                    leg_price = unit_price * Decimal(str(participants))
+                if claimed_quote:
+                    leg_price = Decimal(str(claimed_quote['breakdown']['total_fare']))
+                else:
+                    # Option B: Re-calculate dynamically via respective calculator strategy
+                    if pillar == TripLeg.Pillar.STAY:
+                        stay_data = leg_data['stay_details']
+                        check_in = stay_data['check_in_date']
+                        check_out = stay_data['check_out_date']
+                        nights = (check_out - check_in).days or 1
+                        
+                        calc = StayPriceCalculator(service=service_instance)
+                        quote = calc.calculate_quote(nights=nights, guests=stay_data.get('guests_count', 1))
+                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
 
-                elif pillar == TripLeg.Pillar.RIDE:
-                    leg_price = unit_price
+                    elif pillar == TripLeg.Pillar.GO:
+                        go_data = leg_data['go_details']
+                        participants = go_data.get('participants_count', 1)
+                        
+                        calc = GoPriceCalculator(service=service_instance)
+                        quote = calc.calculate_quote(participants=participants)
+                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
 
-                # Instantiate TripLeg using Generic Foreign Key
+                    elif pillar == TripLeg.Pillar.RIDE:
+                        ride_data = leg_data.get('ride_details') or {}
+                        calc = RidePriceCalculator(service=service_instance)
+                        quote = calc.calculate_quote(
+                            distance_km=leg_data.get('distance_km'),
+                            duration_minutes=leg_data.get('duration_minutes'),
+                            rental_days=leg_data.get('rental_days'),
+                        )
+                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
+
+                # Create Polymorphic TripLeg
                 trip_leg = TripLeg.objects.create(
                     booking=booking,
                     content_type=ContentType.objects.get_for_model(model_cls),
@@ -292,9 +304,9 @@ class CreateBookingSerializer(serializers.Serializer):
 
                 total_booking_price += leg_price
 
-            # 4. Calculate Financial Split (10% Zuru commission / 90% Provider payout)
-            platform_commission = total_booking_price * Decimal('0.10')
-            provider_share = total_booking_price * Decimal('0.90')
+            # Financial Split Calculation (10% Zuru commission / 90% Provider payout)
+            platform_commission = (total_booking_price * Decimal('0.10')).quantize(Decimal('0.01'))
+            provider_share = total_booking_price - platform_commission
 
             booking.total_amount = total_booking_price
             booking.platform_commission = platform_commission
