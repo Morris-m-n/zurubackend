@@ -102,57 +102,6 @@ class EstimateRideFareView(APIView):
 
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-
-# class EstimateRideFareView(APIView):
-#     """
-#     POST /api/bookings/ride/
-#     """
-#     permission_classes = [permissions.AllowAny]
-
-#     def post(self, request):
-#         service_id = request.data.get("service_id")
-#         if not service_id:
-#             return Response({"error": "service_id is required"}, status=status.HTTP_400_BAD_REQUEST)
-
-#         ride_service = get_object_or_404(RideService, id=service_id, status=APPROVED_STATUS)
-
-#         # 1. Extract coordinates if supplied by frontend map picker
-#         origin_lat = request.data.get("origin_lat")
-#         origin_lng = request.data.get("origin_lng")
-#         dest_lat = request.data.get("destination_lat")
-#         dest_lng = request.data.get("destination_lng")
-
-#         distance_km = request.data.get("distance_km")
-#         duration_minutes = request.data.get("duration_minutes")
-
-#         # 2. Server-side resolution via Google Matrix API
-#         if all(v is not None for v in [origin_lat, origin_lng, dest_lat, dest_lng]):
-#             try:
-#                 route_data = GoogleRoutingService.get_route_matrix(
-#                     origin_lat=float(origin_lat),
-#                     origin_lng=float(origin_lng),
-#                     dest_lat=float(dest_lat),
-#                     dest_lng=float(dest_lng)
-#                 )
-#                 distance_km = route_data["distance_km"]
-#                 duration_minutes = route_data["duration_minutes"]
-#             except Exception as exc:
-#                 print(f"[GOOGLE MATRIX ERROR] Falling back to request data: {str(exc)}")
-
-#         # 3. Calculate fare
-#         try:
-#             calculator = RidePriceCalculator(service=ride_service)
-#             quote = calculator.calculate_quote(
-#                 distance_km=float(distance_km) if distance_km is not None else None,
-#                 duration_minutes=float(duration_minutes) if duration_minutes is not None else None,
-#                 rental_days=request.data.get("rental_days"),
-#                 rental_hours=request.data.get("rental_hours"),
-#                 surge_multiplier=float(request.data.get("surge_multiplier", 1.0)),
-#             )
-#             return Response(quote, status=status.HTTP_200_OK)
-
-#         except Exception as e:
-#             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
             
 
 class EstimateStayPriceView(APIView):
@@ -412,3 +361,68 @@ class BookingDetailByRefView(APIView):
 
         serializer = BookingDetailSerializer(booking, context={"request": request})
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+
+from django.utils import timezone
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+from .models import Booking
+from .serializers import BookingDetailSerializer
+
+
+class UserBookingsListView(APIView):
+    """
+    GET /api/bookings/
+    Query Params:
+      - status_filter: 'upcoming' | 'past' | 'all' (default: 'all')
+      
+    Retrieves all bookings for the authenticated customer with full pre-fetching.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        status_filter = request.query_params.get("status", "all").lower()
+
+        # Pre-fetch all polymorphic relations to prevent N+1 queries
+        queryset = Booking.objects.filter(customer=request.user).prefetch_related(
+            "legs__content_type",
+            "legs__provider",
+            "legs__stay_details",
+            "legs__ride_details",
+            "legs__go_details",
+        )
+
+        # Active status choices representing valid/paid or pending bookings
+        active_statuses = [
+            Booking.Status.PENDING,
+            Booking.Status.HELD_IN_ESCROW,
+            Booking.Status.COMPLETED,
+        ]
+
+        if status_filter == "upcoming":
+            # Bookings that are not cancelled/refunded and were created or paid recently/in future
+            queryset = queryset.filter(
+                status__in=[Booking.Status.PENDING, Booking.Status.HELD_IN_ESCROW]
+            )
+        elif status_filter == "past":
+            # Bookings completed, released, or cancelled
+            queryset = queryset.filter(
+                status__in=[
+                    Booking.Status.COMPLETED,
+                    Booking.Status.RELEASED,
+                    Booking.Status.CANCELLED,
+                    Booking.Status.REFUNDED,
+                ]
+            )
+
+        # Paginate or serialize directly
+        serializer = BookingDetailSerializer(queryset, many=True, context={"request": request})
+        
+        return Response({
+            "count": queryset.count(),
+            "filter": status_filter,
+            "bookings": serializer.data
+        }, status=status.HTTP_200_OK)

@@ -9,6 +9,7 @@ from .views import (
     PaystackWebhookView,
     paystack_callback_redirect,
     BookingDetailByRefView,
+    UserBookingsListView,
 )
 
 app_name = 'bookings'
@@ -19,7 +20,8 @@ urlpatterns = [
     path('estimate-price/stay/', EstimateStayPriceView.as_view(), name='estimate-stay-price'),
     path('estimate-price/go/', EstimateGoPriceView.as_view(), name='estimate-go-price'),
 
-    # 2. Transaction Endpoints
+    # 2. Transaction & User Bookings List Endpoints
+    path('', UserBookingsListView.as_view(), name='user-bookings-list'), # 🌟 GET /api/bookings/
     path('create/', CreateBookingAndPayView.as_view(), name='booking-create-pay'),
     path('paystack/webhook/', csrf_exempt(PaystackWebhookView.as_view()), name='paystack-webhook'),
     path('paystack_callback_redirect/', paystack_callback_redirect, name='paystack_callback_redirect'),
