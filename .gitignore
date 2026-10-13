@@ -11,3 +11,5 @@ provider_branding
 services/media/
 !services/media/.gitkeep
 verifications
+.env
+firebase-key.json

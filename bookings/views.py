@@ -249,3 +249,37 @@ def paystack_callback_redirect(request):
     </html>
     """
     return HttpResponse(html_content)
+
+
+
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
+
+from .models import Booking
+from .serializers import BookingDetailSerializer
+
+
+class BookingDetailByRefView(APIView):
+    """
+    Retrieves full booking details and polymorphic trip legs by reference_code.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, reference_code, *args, **kwargs):
+        # Fetch booking ensuring user owns it (or is superuser)
+        booking = get_object_or_404(
+            Booking.objects.prefetch_related(
+                "legs__content_type",
+                "legs__provider",
+                "legs__stay_details",
+                "legs__ride_details",
+                "legs__go_details",
+            ),
+            reference_code=reference_code,
+            customer=request.user,
+        )
+
+        serializer = BookingDetailSerializer(booking, context={"request": request})
+        return Response(serializer.data, status=status.HTTP_200_OK)

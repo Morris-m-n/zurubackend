@@ -6,15 +6,33 @@ from django.db import transaction
 from django.contrib.contenttypes.models import ContentType
 from rest_framework import serializers
 
-from services.models import StayService, RideService, GoService
+from services.models import StayService, RideService, GoService, ServiceMedia
+from services.serializers import (
+    StayServiceSerializer,
+    RideServiceSerializer,
+    GoServiceSerializer,
+)
 from .models import Booking, TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
 
 
+# ==============================================================================
+# 1. PILLAR LEG DETAILS SERIALIZERS
+# ==============================================================================
+
 class StayLegDetailSerializer(serializers.ModelSerializer):
     """Serializer for STAY pillar parameters."""
+    nights_count = serializers.ReadOnlyField()
+
     class Meta:
         model = StayLegDetail
-        fields = ['check_in_date', 'check_out_date', 'guests_count', 'rooms_count', 'special_requests']
+        fields = [
+            'check_in_date',
+            'check_out_date',
+            'guests_count',
+            'rooms_count',
+            'special_requests',
+            'nights_count',
+        ]
 
 
 class RideLegDetailSerializer(serializers.ModelSerializer):
@@ -26,9 +44,15 @@ class RideLegDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = RideLegDetail
         fields = [
-            'pickup_address', 'pickup_latitude', 'pickup_longitude', 'pickup_datetime',
-            'dropoff_address', 'dropoff_latitude', 'dropoff_longitude', 
-            'passengers_count', 'driver_notes'
+            'pickup_address',
+            'pickup_latitude',
+            'pickup_longitude',
+            'pickup_datetime',
+            'dropoff_address',
+            'dropoff_latitude',
+            'dropoff_longitude',
+            'passengers_count',
+            'driver_notes',
         ]
 
     def validate(self, data):
@@ -45,6 +69,111 @@ class GoLegDetailSerializer(serializers.ModelSerializer):
         model = GoLegDetail
         fields = ['scheduled_date', 'time_slot', 'participants_count', 'addons_selected']
 
+
+# ==============================================================================
+# 2. READOUT / FETCH SERIALIZERS (POLYMORPHIC MAPPING)
+# ==============================================================================
+
+class TripLegSerializer(serializers.ModelSerializer):
+    """
+    Readout serializer for individual TripLegs.
+    Pulls concrete service details (title, cover image, address, base price) directly.
+    """
+    provider_name = serializers.CharField(source="provider.business_name", read_only=True)
+    service_summary = serializers.SerializerMethodField()
+    pillar_details = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TripLeg
+        fields = [
+            'id',
+            'pillar',
+            'is_primary',
+            'unit_base_price',
+            'leg_total_price',
+            'is_completed',
+            'completed_at',
+            'provider',
+            'provider_name',
+            'service_summary',
+            'pillar_details',
+        ]
+
+    def get_service_summary(self, obj):
+        service_instance = obj.service
+        if not service_instance:
+            return None
+
+        # Resolve primary image/media URL if present
+        request = self.context.get('request')
+        media_list = getattr(service_instance, 'media', None)
+        cover_image_url = None
+        
+        # Pull media list dynamically from generic relation
+        content_type = ContentType.objects.get_for_model(service_instance)
+        first_media = ServiceMedia.objects.filter(
+            content_type=content_type, 
+            object_id=service_instance.id
+        ).first()
+
+        if first_media and first_media.file:
+            cover_image_url = request.build_absolute_uri(first_media.file.url) if request else first_media.file.url
+
+        return {
+            "id": str(service_instance.id),
+            "title": getattr(service_instance, 'title', ''),
+            "tagline": getattr(service_instance, 'tagline', ''),
+            "physical_address": getattr(service_instance, 'physical_address', ''),
+            "city_county": getattr(service_instance, 'city_county', ''),
+            "cover_image": cover_image_url,
+            "base_price": str(service_instance.base_price),
+            "rate_unit": getattr(service_instance, 'rate_unit', ''),
+            "currency": getattr(service_instance, 'currency', 'KES'),
+        }
+
+    def get_pillar_details(self, obj):
+        if obj.pillar == TripLeg.Pillar.STAY and hasattr(obj, 'stay_details'):
+            return StayLegDetailSerializer(obj.stay_details).data
+        elif obj.pillar == TripLeg.Pillar.RIDE and hasattr(obj, 'ride_details'):
+            return RideLegDetailSerializer(obj.ride_details).data
+        elif obj.pillar == TripLeg.Pillar.GO and hasattr(obj, 'go_details'):
+            return GoLegDetailSerializer(obj.go_details).data
+        return None
+
+class BookingDetailSerializer(serializers.ModelSerializer):
+    """
+    Readout serializer for fetching a complete Master Booking by reference code.
+    Includes all attached polymorphic trip legs and rendered service media.
+    """
+    customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
+    customer_email = serializers.EmailField(source="customer.email", read_only=True)
+    legs = TripLegSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Booking
+        fields = [
+            'id',
+            'reference_code',
+            'customer',
+            'customer_name',
+            'customer_email',
+            'currency',
+            'total_amount',
+            'platform_commission',
+            'provider_payout_total',
+            'status',
+            'paystack_reference',
+            'paid_at',
+            'created_at',
+            'updated_at',
+            'legs',
+        ]
+        read_only_fields = fields
+
+
+# ==============================================================================
+# 3. BOOKING CREATION SERIALIZERS
+# ==============================================================================
 
 class TripLegInputSerializer(serializers.Serializer):
     """Input serializer for validating individual trip leg items sent from the frontend."""

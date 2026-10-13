@@ -12,23 +12,24 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+from pathlib import Path
+from datetime import timedelta
+import environ
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+env = environ.Env()
+environ.Env.read_env(BASE_DIR / ".env")
 
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-$k)&udp8%&kjx3(7sm!!v@3t+l2&xdojuea8lv2228d4%zzw*-'
+SECRET_KEY = env("SECRET_KEY")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = env.bool("DEBUG", default=False)
 
-ALLOWED_HOSTS = ['*']
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=[])
 
-# Allow CORS requests (useful for local network testing)
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = env.bool("CORS_ALLOW_ALL_ORIGINS", default=False)
+
 
 # REST Framework authentication settings
 REST_FRAMEWORK = {
@@ -89,7 +90,7 @@ CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [("127.0.0.1", 6379)],
+            "hosts": [(env("REDIS_HOST", default="127.0.0.1"), env.int("REDIS_PORT", default=6379))],
         },
     },
 }
@@ -136,13 +137,13 @@ WSGI_APPLICATION = 'core.wsgi.application'
 # }
 
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': 'zuru_db',
-        'USER': 'zuru_user',
-        'PASSWORD': 'Admin@Zuru001',  # The password you set in pgAdmin
-        'HOST': 'localhost',
-        'PORT': '5432',
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": env("DB_NAME"),
+        "USER": env("DB_USER"),
+        "PASSWORD": env("DB_PASSWORD"),
+        "HOST": env("DB_HOST", default="localhost"),
+        "PORT": env("DB_PORT", default="5432"),
     }
 }
 
@@ -191,9 +192,7 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
-# core/settings.py
 
-FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / 'firebase-key.json'
 
 # -----------------------------------------------------------------------------
 # MULTIPART / FILE UPLOAD CONFIGURATION (Support for Large Videos)
@@ -214,5 +213,13 @@ FILE_UPLOAD_HANDLERS = [
 ]
 
 
-GOOGLE_MAPS_API_KEY = "AIzaSyBdegfHXQehghP3ixV9X0hvnZeocNSMya4"
-PAYSTACK_SECRET_KEY="sk_test_34d8d1349ef477481de632e4a6636b661d216ea9"
+FIREBASE_SERVICE_ACCOUNT_PATH = BASE_DIR / env("FIREBASE_KEY_FILE", default="firebase-key.json")
+
+GOOGLE_MAPS_API_KEY = env("GOOGLE_MAPS_API_KEY")
+PAYSTACK_SECRET_KEY = env("PAYSTACK_SECRET_KEY")
+
+# API_BASE_URL = env("API_BASE_URL", default="https://zuru-api-dev.loca.lt")
+# PAYSTACK_CALLBACK_URL = f"{API_BASE_URL}/api/bookings/paystack_callback_redirect/"
+# PAYSTACK_CANCEL_URL = f"{API_BASE_URL}/api/bookings/paystack_cancel_redirect/"
+
+# npx localtunnel --port 8000 --subdomain zuru-api-dev
