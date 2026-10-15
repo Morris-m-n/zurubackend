@@ -205,3 +205,56 @@ class ServiceMediaSerializer(serializers.ModelSerializer):
             object_id=service_obj.id,
             **validated_data
         )
+
+
+
+
+
+
+# services/serializers.py
+from rest_framework import serializers
+from .models import StayService, RideService, GoService
+
+class BaseExploreCardSerializer(serializers.ModelSerializer):
+    """Common fields across all explore cards."""
+    service_type = serializers.SerializerMethodField()
+    provider_name = serializers.CharField(source="organization.business_name", read_only=True)
+
+    def get_service_type(self, obj):
+        if isinstance(obj, StayService):
+            return "STAY"
+        elif isinstance(obj, RideService):
+            return "RIDE"
+        elif isinstance(obj, GoService):
+            return "GO"
+        return "UNKNOWN"
+
+
+class StayExploreCardSerializer(BaseExploreCardSerializer):
+    class Meta:
+        model = StayService
+        fields = [
+            "id", "service_type", "title", "tagline", "city_county", "country",
+            "base_price", "currency", "rate_unit", "is_featured", "category",
+            "accommodation_type", "max_guests", "bedrooms", "provider_name"
+        ]
+
+
+class RideExploreCardSerializer(BaseExploreCardSerializer):
+    class Meta:
+        model = RideService
+        fields = [
+            "id", "service_type", "title", "tagline", "city_county", "country",
+            "base_price", "currency", "rate_unit", "is_featured", "category",
+            "vehicle_type", "transmission", "passenger_capacity", "provider_name"
+        ]
+
+
+class GoExploreCardSerializer(BaseExploreCardSerializer):
+    class Meta:
+        model = GoService
+        fields = [
+            "id", "service_type", "title", "tagline", "city_county", "country",
+            "base_price", "currency", "rate_unit", "is_featured", "category",
+            "duration_hours", "difficulty", "provider_name"
+        ]

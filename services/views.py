@@ -515,3 +515,76 @@ class PublicServiceDetailView(APIView):
             except model_cls.DoesNotExist:
                 continue
         return None, None, None
+
+
+
+
+
+
+# services/views.py
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status, permissions
+from django.db.models import Q
+from .models import StayService, RideService, GoService, ServiceStatus
+from .serializers import (
+    StayExploreCardSerializer,
+    RideExploreCardSerializer,
+    GoExploreCardSerializer,
+)
+
+class ExploreFeedView(APIView):
+    """
+    Public discovery endpoint for approved services.
+    Supports query filters: ?city=Nairobi&service_type=STAY&limit=10
+    """
+    permission_classes = [permissions.AllowAny] # Public access
+
+    def _apply_common_filters(self, queryset, city, search_query):
+        """Applies basic search and location filters to any service queryset."""
+        # Standard filter: ONLY approved public listings
+        queryset = queryset.filter(status=ServiceStatus.APPROVED)
+
+        if city:
+            queryset = queryset.filter(city_county__iexact=city)
+
+        if search_query:
+            queryset = queryset.filter(
+                Q(title__icontains=search_query) | 
+                Q(tagline__icontains=search_query) |
+                Q(city_county__icontains=search_query)
+            )
+
+        return queryset
+
+    def get(self, request):
+        city = request.query_params.get("city")
+        search_query = request.query_params.get("q")
+        service_type = request.query_params.get("type") # STAY, RIDE, GO, or None (ALL)
+        limit = int(request.query_params.get("limit", 10))
+
+        response_data = {}
+
+        # 1. Fetch Stay Services
+        if not service_type or service_type.upper() == "STAY":
+            stays = StayService.objects.select_related("organization")
+            stays = self._apply_common_filters(stays, city, search_query)
+            # Standard ordering for now (can be replaced by recommendation scoring)
+            stays = stays.order_by("-is_featured", "-created_at")[:limit]
+            response_data["stays"] = StayExploreCardSerializer(stays, many=True, context={'request': request}).data
+
+        # 2. Fetch Ride Services
+        if not service_type or service_type.upper() == "RIDE":
+            rides = RideService.objects.select_related("organization")
+            rides = self._apply_common_filters(rides, city, search_query)
+            rides = rides.order_by("-is_featured", "-created_at")[:limit]
+            response_data["rides"] = RideExploreCardSerializer(rides, many=True, context={'request': request}).data
+
+        # 3. Fetch Go Services
+        if not service_type or service_type.upper() == "GO":
+            gos = GoService.objects.select_related("organization")
+            gos = self._apply_common_filters(gos, city, search_query)
+            gos = gos.order_by("-is_featured", "-created_at")[:limit]
+            response_data["experiences"] = GoExploreCardSerializer(gos, many=True, context={'request': request}).data
+
+        return Response(response_data, status=status.HTTP_200_OK)

@@ -16,6 +16,7 @@ from .views import (
     AreaServicesViewSet,  # 👈 Import AreaServicesViewSet
     ProviderServicesSummaryView,
     PublicServiceDetailView,
+    ExploreFeedView,  # 1. Import ExploreFeedView
 )
 
 @csrf_exempt
@@ -38,19 +39,22 @@ def media_stream_view(request, path):
     )
     return response
 
-
+# Set up DRF router for ViewSets
 router = DefaultRouter()
 router.register(r"stays", StayServiceViewSet, basename="stay-service")
 router.register(r"rides", RideServiceViewSet, basename="ride-service")
 router.register(r"gos", GoServiceViewSet, basename="go-service")
 router.register(r"media", ServiceMediaViewSet, basename="service-media")
-router.register(r"area", AreaServicesViewSet, basename="area-services")  # 👈 Register AreaServicesViewSet
+router.register(r"area", AreaServicesViewSet, basename="area-services")
 
 urlpatterns = [
+    # Explore feed endpoint for consumer discovery
+    path("explore/", ExploreFeedView.as_view(), name="explore-feed"),  # 👈 Added route
+
     # Global Homepage Map & Bottom Sheet Search
     path("search/", GlobalSearchView.as_view(), name="global-search"),
 
-    # Match ONLY static media file GET requests (e.g., /services/media/2026/09/video.mp4)
+    # Match ONLY static media file GET requests
     re_path(r"^services/media/(?P<path>.*\..+)$", media_stream_view, name="media-stream"),
     
     # Provider summary endpoint
