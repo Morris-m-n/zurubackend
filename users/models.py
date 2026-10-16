@@ -136,6 +136,22 @@ class ProviderProfile(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    # Operational & Broadcast States
+    is_online = models.BooleanField(
+        default=False, 
+        db_index=True, 
+        help_text="Determines if the driver is active and broadcasting live location."
+    )
+    is_busy = models.BooleanField(
+        default=False, 
+        help_text="True if driver is currently on an active trip."
+    )
+    
+    # Last known static coordinates (fallback/audit)
+    last_latitude = models.FloatField(null=True, blank=True)
+    last_longitude = models.FloatField(null=True, blank=True)
+    last_location_update = models.DateTimeField(null=True, blank=True)
+
     organization = models.ForeignKey(
     'self',
     on_delete=models.SET_NULL,

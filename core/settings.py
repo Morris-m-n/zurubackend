@@ -10,10 +10,8 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
-from pathlib import Path
-
-from pathlib import Path
 from datetime import timedelta
+from pathlib import Path
 import environ
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -42,8 +40,6 @@ REST_FRAMEWORK = {
 }
 
 # SimpleJWT token lifespan configurations
-from datetime import timedelta
-
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=60),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
@@ -69,7 +65,6 @@ INSTALLED_APPS = [
     'corsheaders',
     
     # Local apps
-    # 'api',
     'users',
     'admin_portal',
     'notifications',
@@ -82,15 +77,38 @@ INSTALLED_APPS = [
     "bookings",
 ]
 
-# Core configuration settings
+# Core ASGI configuration settings
 
 ASGI_APPLICATION = "core.asgi.application"
+
+# Core ASGI configuration settings
+ASGI_APPLICATION = "core.asgi.application"
+
+# Channels & Redis Configuration
+REDIS_HOST = env("REDIS_HOST", default="127.0.0.1")
+REDIS_PORT = env.int("REDIS_PORT", default=6379)
+REDIS_PASSWORD = env("REDIS_PASSWORD", default=None)
+REDIS_DB = env.int("REDIS_DB", default=0)
+
+if REDIS_PASSWORD:
+    REDIS_URL = f"redis://:{REDIS_PASSWORD}@{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
+else:
+    REDIS_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}"
 
 CHANNEL_LAYERS = {
     "default": {
         "BACKEND": "channels_redis.core.RedisChannelLayer",
         "CONFIG": {
-            "hosts": [(env("REDIS_HOST", default="127.0.0.1"), env.int("REDIS_PORT", default=6379))],
+            "hosts": [
+                {
+                    "address": REDIS_URL,
+                    "protocol": 2,            # Forces RESP2 for Windows Redis
+                    "socket_timeout": None,   # 👈 CRITICAL: Prevents BRPOP read timeout in channels_redis
+                    "health_check_interval": 15,
+                }
+            ],
+            "capacity": 1500,
+            "expiry": 10,
         },
     },
 }
