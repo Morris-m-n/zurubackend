@@ -310,10 +310,23 @@ from django.contrib.contenttypes.models import ContentType
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+import redis
+from django.conf import settings
 
 from search.serializers import UnifiedServiceSearchResultSerializer
 from services.models import GoService, RideService, ServiceMedia, StayService
 
+import redis
+from django.conf import settings
+
+REDIS_URL = getattr(settings, "REDIS_URL", "redis://127.0.0.1:6379/0")
+
+# Synchronous Redis client for REST endpoint views (forces RESP2 for Windows Redis)
+r = redis.from_url(
+    REDIS_URL,
+    protocol=2,
+    decode_responses=True
+)
 
 class AreaServicesViewSet(viewsets.ViewSet):
     """
@@ -323,9 +336,9 @@ class AreaServicesViewSet(viewsets.ViewSet):
     permission_classes = [permissions.AllowAny]
 
     def _filter_by_area(self, queryset, sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km):
-        """Helper method to apply bounding box or radius coordinate filters."""
+        """Helper method to apply bounding box or radius coordinate filters for static assets."""
         # 1. Bounding Box Filter (Map Pan/Zoom)
-        if all([sw_lat, sw_lng, ne_lat, ne_lng]):
+        if all([sw_lat is not None, sw_lng is not None, ne_lat is not None, ne_lng is not None]):
             return queryset.filter(
                 latitude__gte=sw_lat,
                 latitude__lte=ne_lat,
@@ -345,8 +358,58 @@ class AreaServicesViewSet(viewsets.ViewSet):
             )
         return queryset
 
+    def _get_live_nearby_drivers(self, sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km):
+            """
+            Queries Redis GEO index for provider_ids that fall within the current viewport or radius.
+            Uses GEORADIUS for backward compatibility with Redis < 6.2.
+            Returns a dictionary mapping provider_id (str) -> dict(latitude, longitude, distance_km)
+            """
+            # Determine center point and radius for Redis search
+            if lat is not None and lng is not None:
+                center_lat, center_lng = lat, lng
+                search_radius = radius_km
+            elif all([sw_lat is not None, sw_lng is not None, ne_lat is not None, ne_lng is not None]):
+                center_lat = (sw_lat + ne_lat) / 2.0
+                center_lng = (sw_lng + ne_lng) / 2.0
+                lat_diff = (ne_lat - sw_lat) * 111.0 / 2.0
+                lng_diff = (ne_lng - sw_lng) * 111.0 / 2.0
+                search_radius = max(lat_diff, lng_diff, 5.0)
+            else:
+                return {}
+
+            try:
+                # 🌟 Uses georadius (Redis 3.2+) instead of geosearch (Redis 6.2+)
+                raw_drivers = r.georadius(
+                    name="drivers_locations",
+                    longitude=float(center_lng),
+                    latitude=float(center_lat),
+                    radius=float(search_radius),
+                    unit="km",
+                    withcoord=True,
+                    withdist=True
+                )
+                
+                drivers_map = {}
+                for item in raw_drivers:
+                    provider_id, distance, coords = str(item[0]), item[1], item[2]
+                    driver_lng, driver_lat = coords[0], coords[1]
+
+                    # Double-check bounding box filtering if viewport coordinates are given
+                    if all([sw_lat is not None, sw_lng is not None, ne_lat is not None, ne_lng is not None]):
+                        if not (sw_lat <= driver_lat <= ne_lat and sw_lng <= driver_lng <= ne_lng):
+                            continue
+
+                    drivers_map[provider_id] = {
+                        "latitude": driver_lat,
+                        "longitude": driver_lng,
+                        "distance_km": round(distance, 2)
+                    }
+                return drivers_map
+            except Exception as e:
+                print(f"[AreaServicesViewSet] Redis GEORADIUS error: {e}")
+                return {}
+                
     def _get_cover_image(self, item, request=None):
-        """Helper to retrieve cover image URL for a service model instance."""
         try:
             content_type = ContentType.objects.get_for_model(item)
             media = ServiceMedia.objects.filter(
@@ -362,15 +425,18 @@ class AreaServicesViewSet(viewsets.ViewSet):
             pass
         return None
 
-    def _format_item(self, item, pillar_name, detail_serializer, request=None):
+    def _format_item(self, item, pillar_name, detail_serializer, request=None, override_lat=None, override_lng=None, distance_km=None):
         cover_url = self._get_cover_image(item, request=request)
         
-        # Ensure serializer context carries request if needed
         if request and not detail_serializer.context.get("request"):
             detail_serializer.context["request"] = request
             
         pillar_details = detail_serializer.get_pillar_details(item)
-        pillar_details["image_url"] = cover_url  # 👈 Injects cover image URL
+        pillar_details["image_url"] = cover_url
+
+        # Dynamic location substitution for Rides
+        final_lat = float(override_lat) if override_lat is not None else (float(item.latitude) if item.latitude is not None else None)
+        final_lng = float(override_lng) if override_lng is not None else (float(item.longitude) if item.longitude is not None else None)
 
         return {
             "id": str(item.id),
@@ -378,16 +444,16 @@ class AreaServicesViewSet(viewsets.ViewSet):
             "title": item.title,
             "tagline": getattr(item, "tagline", None),
             "city_county": getattr(item, "city_county", ""),
-            "latitude": float(item.latitude) if item.latitude is not None else None,
-            "longitude": float(item.longitude) if item.longitude is not None else None,
+            "latitude": final_lat,
+            "longitude": final_lng,
             "base_price": item.base_price,
             "currency": getattr(item, "currency", "KES"),
-            "rate_unit": getattr(item, "rate_unit", "PER_NIGHT"),
+            "rate_unit": getattr(item, "rate_unit", "PER_TRIP"),
             "is_featured": getattr(item, "is_featured", False),
             "category": getattr(item, "category", ""),
-            "distance_km": None,
+            "distance_km": distance_km,
             "score": 100.0,
-            "cover_image_url": cover_url,  # 👈 Root level cover image URL
+            "cover_image_url": cover_url,
             "pillar_details": pillar_details,
         }
 
@@ -412,13 +478,9 @@ class AreaServicesViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # Query approved items across all three service models
+        # 1. Filter Stays & Go services by static database coordinates
         stays_qs = self._filter_by_area(
             StayService.objects.filter(status="APPROVED"),
-            sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
-        )
-        rides_qs = self._filter_by_area(
-            RideService.objects.filter(status="APPROVED"),
             sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
         )
         go_qs = self._filter_by_area(
@@ -426,12 +488,39 @@ class AreaServicesViewSet(viewsets.ViewSet):
             sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km
         )
 
+        # 2. Get active live drivers from Redis GEOINDEX
+        live_drivers = self._get_live_nearby_drivers(sw_lat, sw_lng, ne_lat, ne_lng, lat, lng, radius_km)
+        active_provider_ids = list(live_drivers.keys())
+
+        # 3. Filter RideService instances belonging ONLY to active live drivers using assigned_driver_id
+        rides_qs = RideService.objects.filter(
+            status="APPROVED",
+            assigned_driver_id__in=active_provider_ids
+        )
+
         detail_serializer = UnifiedServiceSearchResultSerializer(context={"request": request})
 
-        # 🌟 Formatted items with request passed down for absolute URLs
+        # 4. Format items, overriding Ride coordinates with live GPS coordinates
         stays_data = [self._format_item(item, "STAY", detail_serializer, request=request) for item in stays_qs]
-        rides_data = [self._format_item(item, "RIDE", detail_serializer, request=request) for item in rides_qs]
         go_data = [self._format_item(item, "GO", detail_serializer, request=request) for item in go_qs]
+
+        rides_data = []
+        for ride in rides_qs:
+            # Match using assigned_driver_id converted to string
+            p_id = str(ride.assigned_driver_id)
+            driver_info = live_drivers.get(p_id)
+            if driver_info:
+                rides_data.append(
+                    self._format_item(
+                        ride,
+                        "RIDE",
+                        detail_serializer,
+                        request=request,
+                        override_lat=driver_info["latitude"],
+                        override_lng=driver_info["longitude"],
+                        distance_km=driver_info["distance_km"]
+                    )
+                )
 
         all_primary = stays_data + rides_data + go_data
 
@@ -459,7 +548,6 @@ class AreaServicesViewSet(viewsets.ViewSet):
                 "go": []
             }
         })
-
 
 
 
