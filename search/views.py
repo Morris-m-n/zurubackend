@@ -1116,7 +1116,7 @@ class GlobalSearchView(APIView):
 # ==========================================
 class NearbyServicesView(APIView):
     """
-    GET /api/search/nearby/?pillar=go|stay|ride&lat=..&lng=..[&radius=km][&limit=15][&offset=0]
+    GET /api/services/nearby/?pillar=go|stay|ride&lat=..&lng=..[&radius=km][&limit=15][&offset=0]
                            [&ride_type=all|hire|live]   (ride only)
 
     The endpoint only knows "services of this pillar around this point". The CLIENT decides the point:

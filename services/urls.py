@@ -7,7 +7,7 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.routers import DefaultRouter
 from ranged_fileresponse import RangedFileResponse
 
-from search.views import GlobalSearchView  # 👈 Import search view
+from search.views import GlobalSearchView, NearbyServicesView  # 👈 Import search view
 from .views import (
     StayServiceViewSet,
     RideServiceViewSet,
@@ -53,6 +53,7 @@ urlpatterns = [
 
     # Global Homepage Map & Bottom Sheet Search
     path("search/", GlobalSearchView.as_view(), name="global-search"),
+    path("nearby/", NearbyServicesView.as_view(), name="nearby-services"),
 
     # Match ONLY static media file GET requests
     re_path(r"^services/media/(?P<path>.*\..+)$", media_stream_view, name="media-stream"),
