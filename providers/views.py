@@ -566,3 +566,47 @@ class RemoveOrganizationMemberView(APIView):
             {"message": f"{member_provider.business_name} removed from organization."},
             status=status.HTTP_200_OK,
         )
+
+
+
+
+
+
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status, permissions
+from rest_framework.exceptions import NotFound
+from .models import ProviderProfile
+from .serializers import DriverOnlineStatusSerializer
+
+class ToggleDriverOnlineStatusView(APIView):
+    """
+    GET:  Fetch current driver status (e.g. on app launch)
+    PATCH: Toggle driver online/offline state
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get_provider_profile(self, user):
+        try:
+            return user.profile.provider_profile
+        except AttributeError:
+            raise NotFound("Provider profile not found for the current user.")
+
+    def get(self, request):
+        provider = self._get_provider_profile(request.user)
+        serializer = DriverOnlineStatusSerializer(provider)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def patch(self, request):
+        provider = self._get_provider_profile(request.user)
+        serializer = DriverOnlineStatusSerializer(
+            provider, 
+            data=request.data, 
+            partial=True
+        )
+        
+        if serializer.is_valid():
+            serializer.save()
+            return Response(serializer.data, status=status.HTTP_200_OK)
+            
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)

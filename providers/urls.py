@@ -7,7 +7,9 @@ from .views import(
     AcceptProviderInviteView,
     OrganizationMembersListView,
     DeclineProviderInviteView,
-    LeaveOrganizationView, RemoveOrganizationMemberView
+    LeaveOrganizationView, 
+    RemoveOrganizationMemberView,
+    ToggleDriverOnlineStatusView
     )
 
 urlpatterns = [
@@ -33,4 +35,6 @@ urlpatterns = [
         RemoveOrganizationMemberView.as_view(),
         name="remove-organization-member",
     ),
+
+    path('me/status/', ToggleDriverOnlineStatusView.as_view(), name='provider-toggle-status'),
 ]

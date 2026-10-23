@@ -126,6 +126,10 @@ class OrganizationSummarySerializer(serializers.ModelSerializer):
         return getattr(obj, "total_reviews", 0)
 
         
+from rest_framework import serializers
+# from .models import ProviderProfile, ProviderStatus
+
+
 class ProviderFullDetailsSerializer(serializers.ModelSerializer):
     kyc_data = ProviderKYCSerializer(read_only=True)
     payout_methods = ProviderPayoutMethodSerializer(many=True, read_only=True)
@@ -173,7 +177,10 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "active_services_count",
             "kyc_data",
             "payout_methods",
-            "organization",  # 👈 Included in output
+            "organization",
+            # Operational availability states
+            "is_online",
+            "is_busy",
         ]
         read_only_fields = [
             "id",
@@ -185,6 +192,7 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "admin_rejection_reason",
             "verified_at",
             "organization",
+            "is_busy",  # Managed internally by dispatch/ride logic
         ]
         extra_kwargs = {
             "tagline": {"allow_null": True, "allow_blank": True, "required": False},
@@ -193,7 +201,20 @@ class ProviderFullDetailsSerializer(serializers.ModelSerializer):
             "physical_address": {"allow_blank": True, "required": False},
             "support_phone": {"required": False},
             "official_email": {"required": False},
+            "is_online": {"required": False},
         }
+
+    def validate_is_online(self, value):
+        """
+        Validation Guardrail: Prevent drivers from toggling online 
+        if their account is not in the ACTIVE status.
+        """
+        if value is True and self.instance:
+            if self.instance.status != ProviderStatus.ACTIVE:
+                raise serializers.ValidationError(
+                    f"Cannot go online. Account status is currently '{self.instance.get_status_display()}'."
+                )
+        return value
 
     def _build_absolute_url(self, raw_url: str | None) -> str | None:
         if not raw_url:
@@ -295,3 +316,29 @@ class OrganizationMemberSerializer(serializers.ModelSerializer):
             "status",
             "created_at",
         ]
+
+
+
+
+from rest_framework import serializers
+from users.models import ProviderProfile, ProviderStatus
+
+class DriverOnlineStatusSerializer(serializers.ModelSerializer):
+    """
+    Serializer to handle toggling driver availability.
+    Includes validation to prevent unapproved drivers from toggling online.
+    """
+    class Meta:
+        model = ProviderProfile
+        fields = ['id', 'is_online', 'is_busy', 'status', 'updated_at']
+        read_only_fields = ['id', 'is_busy', 'status', 'updated_at']
+
+    def validate_is_online(self, value):
+        # Prevent going online if the provider is not explicitly ACTIVE
+        if value is True:
+            provider = self.instance
+            if provider.status != ProviderStatus.ACTIVE:
+                raise serializers.ValidationError(
+                    f"Cannot go online. Your account status is currently '{provider.get_status_display()}'."
+                )
+        return value

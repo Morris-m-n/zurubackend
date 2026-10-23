@@ -206,10 +206,23 @@ class ProviderPayoutMethodSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
+from rest_framework import serializers
+from .models import ProviderProfile, ProviderStatus, ServiceCategory
+
 class ProviderProfileSerializer(serializers.ModelSerializer):
     kyc_data = ProviderKYCSerializer(source='providerkyc', read_only=True)
     payout_methods = ProviderPayoutMethodSerializer(
         many=True, 
+        read_only=True
+    )
+    
+    # Human-readable choice representations expected by Kotlin DTO
+    status_display = serializers.CharField(
+        source='get_status_display', 
+        read_only=True
+    )
+    category_display = serializers.CharField(
+        source='get_category_display', 
         read_only=True
     )
 
@@ -221,6 +234,7 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             'tagline',
             'bio',
             'category',
+            'category_display',
             'logo_url',
             'cover_image_url',
             'official_email',
@@ -230,13 +244,39 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             'city_county',
             'country',
             'status',
+            'status_display',
             'admin_rejection_reason',
+            'verified_at',
+            'is_online',
+            'is_busy',
             'kyc_data',
             'payout_methods',
             'created_at',
+            'updated_at',
         ]
-        read_only_fields = ['id', 'status', 'admin_rejection_reason', 'created_at']
+        read_only_fields = [
+            'id', 
+            'status', 
+            'status_display',
+            'category_display',
+            'admin_rejection_reason', 
+            'verified_at', 
+            'is_busy', 
+            'created_at', 
+            'updated_at'
+        ]
 
+    def validate_is_online(self, value):
+        """
+        Validation Guardrail: Prevent drivers from toggling online 
+        if their account is not in the ACTIVE status.
+        """
+        if value is True and self.instance:
+            if self.instance.status != ProviderStatus.ACTIVE:
+                raise serializers.ValidationError(
+                    f"Cannot go online. Account status is currently '{self.instance.get_status_display()}'."
+                )
+        return value
 
 # --- Submission Serializers ---
 class PayoutDetailsSerializer(serializers.Serializer):
