@@ -80,7 +80,14 @@ class StayServiceSerializer(BaseServiceSerializer):
         ]
 
 
+from rest_framework import serializers
+from .serializers import BaseServiceSerializer
+from .models import RideService
+
+
 class RideServiceSerializer(BaseServiceSerializer):
+    is_current_user_assigned_driver = serializers.SerializerMethodField()
+
     class Meta(BaseServiceSerializer.Meta):
         model = RideService
         fields = BaseServiceSerializer.Meta.fields + [
@@ -100,23 +107,54 @@ class RideServiceSerializer(BaseServiceSerializer):
             "has_roof_rack",
             "is_driver_included",
             "assigned_driver",
+            "is_current_user_assigned_driver",
             "requires_deposit",
             "security_deposit_amount",
             "min_driver_age",
         ]
 
+    def get_is_current_user_assigned_driver(self, obj) -> bool:
+        request = self.context.get("request")
+        if not request or not request.user or request.user.is_anonymous:
+            return False
+
+        user_profile = getattr(request.user, "profile", None)
+        if not user_profile or not hasattr(user_profile, "provider_profile"):
+            return False
+
+        current_provider = user_profile.provider_profile
+
+        # 1. Direct assigned driver match (Fleet/Chauffeur)
+        if obj.assigned_driver_id and obj.assigned_driver_id == current_provider.id:
+            return True
+
+        # 2. Independent operator match (Solo driver listing without parent organization)
+        if hasattr(obj, "organization") and obj.organization:
+            if not obj.organization.organization and obj.organization_id == current_provider.id:
+                return True
+
+        return False
+
     def validate(self, attrs):
         # Validate self-drive vs chauffeur rules
-        is_driver_included = attrs.get("is_driver_included", getattr(self.instance, "is_driver_included", False))
-        requires_deposit = attrs.get("requires_deposit", getattr(self.instance, "requires_deposit", False))
-        deposit_amount = attrs.get("security_deposit_amount", getattr(self.instance, "security_deposit_amount", None))
+        is_driver_included = attrs.get(
+            "is_driver_included", getattr(self.instance, "is_driver_included", False)
+        )
+        requires_deposit = attrs.get(
+            "requires_deposit", getattr(self.instance, "requires_deposit", False)
+        )
+        deposit_amount = attrs.get(
+            "security_deposit_amount",
+            getattr(self.instance, "security_deposit_amount", None),
+        )
 
         if not is_driver_included and requires_deposit and not deposit_amount:
-            raise serializers.ValidationError({
-                "security_deposit_amount": "Deposit amount is required when self-drive requires a deposit."
-            })
+            raise serializers.ValidationError(
+                {
+                    "security_deposit_amount": "Deposit amount is required when self-drive requires a deposit."
+                }
+            )
         return attrs
-
 
 class GoServiceSerializer(BaseServiceSerializer):
     class Meta(BaseServiceSerializer.Meta):

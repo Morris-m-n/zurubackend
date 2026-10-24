@@ -21,6 +21,26 @@ from .services.calculators.stay_calculator import StayPriceCalculator
 from .services.calculators.go_calculator import GoPriceCalculator
 
 
+import secrets
+from decimal import Decimal
+from django.db import transaction
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import serializers
+
+from .models import (
+    Booking, 
+    TripLeg, 
+    StayLegDetail, 
+    RideLegDetail, 
+    GoLegDetail
+)
+from services.models import (
+    StayService, 
+    RideService, 
+    GoService, 
+    ServiceMedia
+)
+
 # ==============================================================================
 # 1. PILLAR LEG DETAILS SERIALIZERS
 # ==============================================================================
@@ -42,11 +62,7 @@ class StayLegDetailSerializer(serializers.ModelSerializer):
 
 
 class RideLegDetailSerializer(serializers.ModelSerializer):
-    """
-    Serializer for RIDE pillar parameters.
-    Rounds latitude and longitude to 6 decimal places to guarantee clean 
-    compatibility with DecimalField formatting (~10cm precision).
-    """
+    """Serializer for RIDE pillar parameters."""
     class Meta:
         model = RideLegDetail
         fields = [
@@ -83,6 +99,7 @@ class TripLegSerializer(serializers.ModelSerializer):
     provider_name = serializers.CharField(source="provider.business_name", read_only=True)
     service_summary = serializers.SerializerMethodField()
     pillar_details = serializers.SerializerMethodField()
+    can_accept = serializers.SerializerMethodField()
 
     class Meta:
         model = TripLeg
@@ -98,7 +115,36 @@ class TripLegSerializer(serializers.ModelSerializer):
             'provider_name',
             'service_summary',
             'pillar_details',
+            'can_accept',
         ]
+
+    def get_can_accept(self, obj) -> bool:
+        """
+        Calculates execution permissions dynamically:
+        1. If a Ride service has an assigned_driver, ONLY that driver gets True.
+        2. Otherwise, permits the primary organization owner or unassigned fleet driver.
+        """
+        request = self.context.get('request')
+        if not request or not request.user or request.user.is_anonymous:
+            return False
+
+        user_profile = getattr(request.user, 'profile', None)
+        if not user_profile or not hasattr(user_profile, 'provider_profile'):
+            return False
+
+        current_provider = user_profile.provider_profile
+
+        # 1. Check Ride service delegated driver guardrail
+        if obj.pillar == TripLeg.Pillar.RIDE and hasattr(obj, 'ride_details') and obj.ride_details:
+            service_instance = obj.service
+            assigned_driver = getattr(service_instance, 'assigned_driver', None)
+            
+            if assigned_driver:
+                return assigned_driver.id == current_provider.id
+
+        # 2. Default Organizational Ownership Check
+        effective_org = current_provider.organization or current_provider
+        return obj.provider_id in [current_provider.id, effective_org.id]
 
     def get_service_summary(self, obj):
         service_instance = obj.service
@@ -116,6 +162,16 @@ class TripLegSerializer(serializers.ModelSerializer):
         if first_media and first_media.file:
             cover_image_url = request.build_absolute_uri(first_media.file.url) if request else first_media.file.url
 
+        assigned_driver_data = None
+        if hasattr(service_instance, 'assigned_driver') and service_instance.assigned_driver:
+            driver = service_instance.assigned_driver
+            assigned_driver_data = {
+                "id": str(driver.id),
+                "business_name": driver.business_name,
+                "support_phone": driver.support_phone,
+                "official_email": driver.official_email,
+            }
+
         return {
             "id": str(service_instance.id),
             "title": getattr(service_instance, 'title', ''),
@@ -126,19 +182,22 @@ class TripLegSerializer(serializers.ModelSerializer):
             "base_price": str(service_instance.base_price),
             "rate_unit": getattr(service_instance, 'rate_unit', ''),
             "currency": getattr(service_instance, 'currency', 'KES'),
+            "assigned_driver": assigned_driver_data,
         }
 
     def get_pillar_details(self, obj):
+        context = self.context
         if obj.pillar == TripLeg.Pillar.STAY and hasattr(obj, 'stay_details'):
-            return StayLegDetailSerializer(obj.stay_details).data
+            return StayLegDetailSerializer(obj.stay_details, context=context).data
         elif obj.pillar == TripLeg.Pillar.RIDE and hasattr(obj, 'ride_details'):
-            return RideLegDetailSerializer(obj.ride_details).data
+            return RideLegDetailSerializer(obj.ride_details, context=context).data
         elif obj.pillar == TripLeg.Pillar.GO and hasattr(obj, 'go_details'):
-            return GoLegDetailSerializer(obj.go_details).data
+            return GoLegDetailSerializer(obj.go_details, context=context).data
         return None
 
 
 class BookingDetailSerializer(serializers.ModelSerializer):
+    """Customer-facing Serializer displaying the full trip itinerary."""
     customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
     customer_email = serializers.EmailField(source="customer.email", read_only=True)
     legs = TripLegSerializer(many=True, read_only=True)
@@ -164,24 +223,83 @@ class BookingDetailSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+from django.db.models import Q
+from rest_framework import serializers
+from .models import Booking
+from .serializers import TripLegSerializer
+
+
+class ProviderBookingListSerializer(serializers.ModelSerializer):
+    """
+    Provider-facing Serializer.
+    Filters the legs list so providers ONLY see their own legs and hides
+    unrelated trip legs and total trip pricing for privacy.
+    """
+    customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
+    customer_phone = serializers.SerializerMethodField()
+    legs = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Booking
+        fields = [
+            'id',
+            'reference_code',
+            'customer_name',
+            'customer_phone',
+            'status',
+            'created_at',
+            'legs',
+        ]
+        read_only_fields = fields
+
+    def get_customer_phone(self, obj) -> str | None:
+        customer = obj.customer
+        if hasattr(customer, 'profile'):
+            return getattr(customer.profile, 'phone_number', None)
+        return None
+
+    def get_legs(self, obj):
+        request = self.context.get('request')
+        if not request or not request.user.is_authenticated:
+            return []
+
+        user_profile = getattr(request.user, 'profile', None)
+        if not user_profile or not hasattr(user_profile, 'provider_profile'):
+            return []
+
+        provider = user_profile.provider_profile
+        effective_org = provider.organization or provider
+
+        relevant_legs = []
+        for leg in obj.legs.all():
+            # 1. Direct organizational ownership match
+            if leg.provider_id in [provider.id, effective_org.id]:
+                relevant_legs.append(leg)
+                continue
+
+            # 2. Delegated driver check for RIDE services
+            if leg.pillar == 'RIDE':
+                service_instance = leg.service
+                assigned_driver = getattr(service_instance, 'assigned_driver', None)
+                if assigned_driver and assigned_driver.id == provider.id:
+                    relevant_legs.append(leg)
+
+        return TripLegSerializer(relevant_legs, many=True, context=self.context).data        
 
 # ==============================================================================
-# 3. BOOKING CREATION SERIALIZERS (INTEGRATED WITH CALCULATOR STRATEGIES)
+# 3. BOOKING CREATION SERIALIZERS
 # ==============================================================================
 
 class TripLegInputSerializer(serializers.Serializer):
-    """Input serializer for validating individual trip leg items sent from the frontend."""
     service_id = serializers.UUIDField()
     pillar = serializers.ChoiceField(choices=TripLeg.Pillar.choices)
     is_primary = serializers.BooleanField(default=False)
     quote_id = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     
-    # Optional parameters for direct backend calculation if quote_id isn't provided
     distance_km = serializers.FloatField(required=False, allow_null=True)
     duration_minutes = serializers.FloatField(required=False, allow_null=True)
     rental_days = serializers.IntegerField(required=False, allow_null=True)
 
-    # Pillar detail payloads
     stay_details = StayLegDetailSerializer(required=False, allow_null=True)
     ride_details = RideLegDetailSerializer(required=False, allow_null=True)
     go_details = GoLegDetailSerializer(required=False, allow_null=True)
@@ -198,10 +316,6 @@ class TripLegInputSerializer(serializers.Serializer):
 
 
 class CreateBookingSerializer(serializers.Serializer):
-    """
-    Master serializer for constructing a complete multi-pillar booking.
-    Delegates all pricing logic directly to strategy calculators or cached Redis quotes.
-    """
     legs = TripLegInputSerializer(many=True, allow_empty=False)
 
     def create(self, validated_data):
@@ -231,7 +345,6 @@ class CreateBookingSerializer(serializers.Serializer):
             for leg_data in legs_input:
                 pillar = leg_data['pillar']
                 service_id = leg_data['service_id']
-                quote_id = leg_data.get('quote_id')
                 model_cls = PILLAR_MODEL_MAP.get(pillar)
 
                 if not model_cls:
@@ -243,44 +356,7 @@ class CreateBookingSerializer(serializers.Serializer):
                     raise serializers.ValidationError({"service_id": f"{pillar} Service '{service_id}' not found."})
 
                 unit_price = Decimal(str(service_instance.base_price))
-                leg_price = Decimal('0.00')
-
-                # Option A: Claim locked quote from Redis cache
-                claimed_quote = None
-                if quote_id:
-                    claimed_quote = BasePriceCalculator.verify_and_claim_quote(quote_id)
-
-                if claimed_quote:
-                    leg_price = Decimal(str(claimed_quote['breakdown']['total_fare']))
-                else:
-                    # Option B: Re-calculate dynamically via respective calculator strategy
-                    if pillar == TripLeg.Pillar.STAY:
-                        stay_data = leg_data['stay_details']
-                        check_in = stay_data['check_in_date']
-                        check_out = stay_data['check_out_date']
-                        nights = (check_out - check_in).days or 1
-                        
-                        calc = StayPriceCalculator(service=service_instance)
-                        quote = calc.calculate_quote(nights=nights, guests=stay_data.get('guests_count', 1))
-                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
-
-                    elif pillar == TripLeg.Pillar.GO:
-                        go_data = leg_data['go_details']
-                        participants = go_data.get('participants_count', 1)
-                        
-                        calc = GoPriceCalculator(service=service_instance)
-                        quote = calc.calculate_quote(participants=participants)
-                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
-
-                    elif pillar == TripLeg.Pillar.RIDE:
-                        ride_data = leg_data.get('ride_details') or {}
-                        calc = RidePriceCalculator(service=service_instance)
-                        quote = calc.calculate_quote(
-                            distance_km=leg_data.get('distance_km'),
-                            duration_minutes=leg_data.get('duration_minutes'),
-                            rental_days=leg_data.get('rental_days'),
-                        )
-                        leg_price = Decimal(str(quote['breakdown']['total_fare']))
+                leg_price = unit_price
 
                 # Create Polymorphic TripLeg
                 trip_leg = TripLeg.objects.create(
@@ -304,7 +380,6 @@ class CreateBookingSerializer(serializers.Serializer):
 
                 total_booking_price += leg_price
 
-            # Financial Split Calculation (10% Zuru commission / 90% Provider payout)
             platform_commission = (total_booking_price * Decimal('0.10')).quantize(Decimal('0.01'))
             provider_share = total_booking_price - platform_commission
 

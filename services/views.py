@@ -40,8 +40,18 @@ from services.serializers import StayServiceSerializer, RideServiceSerializer, G
 logger = logging.getLogger(__name__)
 
 
+import json
+import logging
+from rest_framework import viewsets, permissions, serializers
+from django.db import connection
+from .models import StayService, RideService, GoService, ServiceStatus
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
+
+
 class BaseServiceViewSet(viewsets.ModelViewSet):
-    """Base ViewSet enforcing provider ownership upon creation."""
+    """Base ViewSet enforcing provider ownership upon creation with detailed debug printing."""
     permission_classes = [permissions.IsAuthenticated]
 
     def _get_provider_profile(self, user):
@@ -51,24 +61,78 @@ class BaseServiceViewSet(viewsets.ModelViewSet):
                 return user.profile.provider_profile
         return None
 
+    def get_serializer_context(self):
+        """Ensure request context is explicitly logged & passed to serializers."""
+        context = super().get_serializer_context()
+        print(f"🔍 [SERIALIZER CONTEXT] Action: {self.action} | Has Request: {'request' in context}")
+        return context
+
+    def get_queryset(self):
+        user = self.request.user
+        provider_profile = self._get_provider_profile(user)
+
+        print(f"\n--- [GET_QUERYSET] Action: '{self.action}' | Model: {self.model.__name__} ---")
+        print(f"👤 User: {user} (ID: {user.id})")
+
+        if provider_profile:
+            effective_org = provider_profile.organization or provider_profile
+            is_member = provider_profile.organization is not None
+
+            print(f"🏢 Provider: {provider_profile.business_name} (ID: {provider_profile.id})")
+            print(f"🔗 Is Org Member: {is_member} | Effective Org: {effective_org.business_name} (ID: {effective_org.id})")
+
+            # For RideService, if the user is a fleet driver, include assigned rides
+            if is_member and self.model == RideService:
+                from django.db.models import Q
+                qs = self.model.objects.filter(
+                    Q(organization=provider_profile) | Q(assigned_driver=provider_profile)
+                )
+            else:
+                qs = self.model.objects.filter(organization=effective_org)
+
+            print(f"📊 Queryset Count: {qs.count()}")
+            return qs
+
+        print("⚠️ [GET_QUERYSET] No ProviderProfile found - returning empty queryset.")
+        return self.model.objects.none()
+
+    def list(self, request, *args, **kwargs):
+        print(f"\n================ [LIST {self.model.__name__.upper()} REQUEST] ================")
+        response = super().list(request, *args, **kwargs)
+        print(f"✅ List returned {len(response.data)} items | Total SQL Queries: {len(connection.queries)}")
+        print("==================================================================\n")
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        lookup_id = kwargs.get(self.lookup_field or 'pk')
+        print(f"\n================ [RETRIEVE {self.model.__name__.upper()} DETAILS] ================")
+        print(f"🔍 Fetching ID: {lookup_id} for User: {request.user.email}")
+        
+        response = super().retrieve(request, *args, **kwargs)
+        
+        print("📄 Serialized Output Payload:")
+        print(json.dumps(response.data, indent=2, default=str))
+        print("==================================================================\n")
+        return response
+
     def create(self, request, *args, **kwargs):
-        # 🔍 LOG RAW FRONTEND PAYLOAD
-        print("\n================ [INCOMING PAYLOAD FROM FRONTEND] ================")
+        print(f"\n================ [CREATE {self.model.__name__.upper()} REQUEST] ================")
         print(f"User: {request.user} (ID: {request.user.id})")
         print(f"Headers Content-Type: {request.content_type}")
         print("Data Payload:")
         print(json.dumps(request.data, indent=2, default=str))
-        print("==================================================================\n")
 
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():
-            # 🔍 LOG SERIALIZER VALIDATION ERRORS
-            print("\n❌ [SERIALIZER VALIDATION FAILED]")
+            print("\n❌ [CREATE SERIALIZER VALIDATION FAILED]")
             print(json.dumps(serializer.errors, indent=2, default=str))
             print("==================================================================\n")
             return super().create(request, *args, **kwargs)
 
-        return super().create(request, *args, **kwargs)
+        print("✅ [CREATE SERIALIZER VALIDATION PASSED]")
+        response = super().create(request, *args, **kwargs)
+        print("==================================================================\n")
+        return response
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -80,35 +144,59 @@ class BaseServiceViewSet(viewsets.ModelViewSet):
                 "detail": "User is not registered as a service provider."
             })
 
-        # Resolve primary organization (defaults to own profile if primary owner)
         effective_org = provider_profile.organization or provider_profile
-
         print(f"✅ [APPROVED] Registering for Org: {effective_org.business_name} ({effective_org.id})")
         
-        # Force status to PENDING_APPROVAL upon provider creation
         serializer.save(
             organization=effective_org,
             status=ServiceStatus.PENDING_APPROVAL
         )
+
+    def update(self, request, *args, **kwargs):
+        lookup_id = kwargs.get(self.lookup_field or 'pk')
+        print(f"\n================ [UPDATE {self.model.__name__.upper()} REQUEST] ================")
+        print(f"Target ID: {lookup_id} | Partial Update: {kwargs.get('partial', False)}")
+        print("Incoming Update Data:")
+        print(json.dumps(request.data, indent=2, default=str))
+
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+
+        if not serializer.is_valid():
+            print("\n❌ [UPDATE SERIALIZER VALIDATION FAILED]")
+            print(json.dumps(serializer.errors, indent=2, default=str))
+            print("==================================================================\n")
+            return Response(serializer.errors, status=400)
+
+        print("✅ [UPDATE SERIALIZER VALIDATION PASSED]")
+        response = super().update(request, *args, **kwargs)
+
+        print("📄 Updated Object Result:")
+        print(json.dumps(response.data, indent=2, default=str))
+        print("==================================================================\n")
+        return response
 
     def perform_update(self, serializer):
         user = self.request.user
         provider_profile = self._get_provider_profile(user)
 
         if not provider_profile:
+            print("❌ [PERFORM_UPDATE FAILED] User lacks ProviderProfile permission.")
             raise serializers.ValidationError({"detail": "Permission denied."})
 
-        # Re-set status to PENDING_APPROVAL whenever the provider edits service parameters
+        print(f"🔄 [PERFORM_UPDATE] Updating Service ID: {serializer.instance.id} | Status reset to PENDING_APPROVAL")
         serializer.save(status=ServiceStatus.PENDING_APPROVAL)
 
-    def get_queryset(self):
-        provider_profile = self._get_provider_profile(self.request.user)
+    def destroy(self, request, *args, **kwargs):
+        lookup_id = kwargs.get(self.lookup_field or 'pk')
+        print(f"\n================ [DELETE {self.model.__name__.upper()} REQUEST] ================")
+        print(f"🗑️ Deleting Service ID: {lookup_id} | Requested By: {request.user.email}")
+        response = super().destroy(request, *args, **kwargs)
+        print("✅ [DELETED SUCCESSFULLY]")
+        print("==================================================================\n")
+        return response
 
-        if provider_profile:
-            effective_org = provider_profile.organization or provider_profile
-            return self.model.objects.filter(organization=effective_org)
-
-        return self.model.objects.none()
 
 class StayServiceViewSet(BaseServiceViewSet):
     model = StayService
@@ -126,7 +214,6 @@ class GoServiceViewSet(BaseServiceViewSet):
     model = GoService
     queryset = GoService.objects.all()
     serializer_class = GoServiceSerializer
-
     
 import json
 import logging
@@ -233,13 +320,17 @@ class ServiceMediaViewSet(viewsets.ModelViewSet):
 
 
 
+import logging
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 from django.db.models import Q
+from django.db import connection
 from .models import StayService, RideService, GoService
 from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class ProviderServicesSummaryView(APIView):
@@ -260,6 +351,7 @@ class ProviderServicesSummaryView(APIView):
     def get(self, request):
         provider_profile = self._get_provider_profile(request.user)
         if not provider_profile:
+            print("❌ [DEBUG] Request rejected: User is not a registered provider.")
             return Response(
                 {"detail": "User is not a registered service provider."},
                 status=status.HTTP_403_FORBIDDEN
@@ -268,6 +360,11 @@ class ProviderServicesSummaryView(APIView):
         # Determine effective parent organization vs member status
         effective_org = provider_profile.organization or provider_profile
         is_member = provider_profile.organization is not None
+
+        print("\n==================== [PROVIDER SUMMARY DEBUG] ====================")
+        print(f"👤 User: {request.user.email} (ID: {request.user.id})")
+        print(f"🏢 Provider Profile ID: {provider_profile.id} [{provider_profile.business_name}]")
+        print(f"🔗 Is Member: {is_member} | Effective Org ID: {effective_org.id}")
 
         if is_member:
             # Member account (e.g. John Tours): restrict to owned OR assigned listings
@@ -291,12 +388,33 @@ class ProviderServicesSummaryView(APIView):
         rides = rides.select_related("organization", "assigned_driver")
         gos = gos.select_related("organization", "assigned_guide")
 
-        return Response({
-            "stay_services": StayServiceSerializer(stays, many=True, context={'request': request}).data,
-            "ride_services": RideServiceSerializer(rides, many=True, context={'request': request}).data,
-            "go_services": GoServiceSerializer(gos, many=True, context={'request': request}).data,
-        }, status=status.HTTP_200_OK)
+        # Serializing responses with request context
+        stay_data = StayServiceSerializer(stays, many=True, context={'request': request}).data
+        ride_data = RideServiceSerializer(rides, many=True, context={'request': request}).data
+        go_data = GoServiceSerializer(gos, many=True, context={'request': request}).data
 
+        # --- Printed Output Inspections ---
+        print(f"\n📊 Summary Counts:")
+        print(f"  - Stay Services: {len(stay_data)}")
+        print(f"  - Ride Services: {len(ride_data)}")
+        print(f"  - Go Services:   {len(go_data)}")
+
+        print("\n🚗 Ride Services Serialized Output:")
+        for ride in ride_data:
+            print(
+                f"  • ID: {ride.get('id')} | Title: {ride.get('title')} | "
+                f"Assigned Driver: {ride.get('assigned_driver')} | "
+                f"Is Current User Driver: {ride.get('is_current_user_assigned_driver')}"
+            )
+
+        print(f"⚡ Total SQL Queries Executed: {len(connection.queries)}")
+        print("==================================================================\n")
+
+        return Response({
+            "stay_services": stay_data,
+            "ride_services": ride_data,
+            "go_services": go_data,
+        }, status=status.HTTP_200_OK)
 
 
 

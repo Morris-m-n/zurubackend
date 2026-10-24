@@ -426,3 +426,161 @@ class UserBookingsListView(APIView):
             "filter": status_filter,
             "bookings": serializer.data
         }, status=status.HTTP_200_OK)
+
+
+
+
+
+
+
+
+
+
+import logging
+from django.db.models import Q
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+from .models import Booking
+from .serializers import ProviderBookingListSerializer
+
+logger = logging.getLogger(__name__)
+
+
+class OrganizationBookingsListView(APIView):
+    """
+    GET /api/provider/bookings/
+    Fetches bookings containing legs owned by or assigned to the authenticated provider.
+    
+    Privacy Enforcement:
+      - Uses ProviderBookingListSerializer to expose ONLY the specific legs owned 
+        by or assigned to the requesting provider/driver.
+      - Hides unrelated itinerary legs and total trip pricing.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _get_provider_profile(self, user):
+        if hasattr(user, "profile") and hasattr(user.profile, "provider_profile"):
+            return user.profile.provider_profile
+        return None
+
+    def get(self, request, *args, **kwargs):
+        provider_profile = self._get_provider_profile(request.user)
+        if not provider_profile:
+            return Response(
+                {"detail": "User is not registered as a service provider."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Resolve effective organization hierarchy
+        effective_org = provider_profile.organization or provider_profile
+        is_member = provider_profile.organization is not None
+
+        # Filter bookings containing legs tied to the provider or parent org
+        if is_member:
+            legs_filter = (
+                Q(legs__provider=provider_profile) | 
+                Q(legs__provider=effective_org)
+            )
+        else:
+            legs_filter = Q(legs__provider=effective_org)
+
+        queryset = (
+            Booking.objects.filter(legs_filter)
+            .distinct()
+            .prefetch_related(
+                "legs__content_type",
+                "legs__provider",
+                "legs__stay_details",
+                "legs__ride_details",
+                "legs__go_details",
+                "customer__profile",
+            )
+        )
+
+        status_filter = request.query_params.get("status", "all").lower()
+        if status_filter == "upcoming":
+            queryset = queryset.filter(
+                status__in=[Booking.Status.PENDING, Booking.Status.HELD_IN_ESCROW]
+            )
+        elif status_filter == "past":
+            queryset = queryset.filter(
+                status__in=[
+                    Booking.Status.COMPLETED,
+                    Booking.Status.RELEASED,
+                    Booking.Status.CANCELLED,
+                    Booking.Status.REFUNDED,
+                ]
+            )
+
+        serializer = ProviderBookingListSerializer(
+            queryset, many=True, context={"request": request}
+        )
+
+        return Response(
+            {
+                "count": queryset.count(),
+                "filter": status_filter,
+                "bookings": serializer.data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+class AcceptBookingLegView(APIView):
+    """
+    POST /api/provider/legs/{leg_id}/accept/
+    Enforces delegated driver permissions before accepting an order leg.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, leg_id, *args, **kwargs):
+        user_profile = getattr(request.user, "profile", None)
+        if not user_profile or not hasattr(user_profile, "provider_profile"):
+            return Response(
+                {"detail": "User is not a registered provider."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        current_provider = user_profile.provider_profile
+        leg = get_object_or_404(
+            TripLeg.objects.select_related("provider", "provider__organization"), 
+            id=leg_id
+        )
+
+        # 1. Delegated Driver Guardrail check
+        if leg.pillar == TripLeg.Pillar.RIDE and hasattr(leg, "ride_details") and leg.ride_details:
+            service_instance = leg.service
+            assigned_driver = getattr(service_instance, "assigned_driver", None)
+            
+            if assigned_driver and assigned_driver.id != current_provider.id:
+                return Response(
+                    {
+                        "detail": f"Only the delegated driver ({assigned_driver.business_name}) can accept this trip."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        # 2. Organizational Ownership check
+        effective_org = current_provider.organization or current_provider
+        if leg.provider_id not in [current_provider.id, effective_org.id]:
+            return Response(
+                {"detail": "You do not have permission to modify this booking leg."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Update leg fulfillment status
+        leg.is_completed = False
+        if hasattr(leg, "status"):
+            setattr(leg, "status", "ACCEPTED")
+            leg.save(update_fields=["status"])
+        else:
+            leg.save()
+
+        return Response(
+            {
+                "detail": "Booking order successfully accepted.", 
+                "leg_id": str(leg.id)
+            },
+            status=status.HTTP_200_OK,
+        )

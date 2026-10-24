@@ -10,6 +10,8 @@ from .views import (
     paystack_callback_redirect,
     BookingDetailByRefView,
     UserBookingsListView,
+    OrganizationBookingsListView,
+    AcceptBookingLegView,
 )
 
 app_name = 'bookings'
@@ -25,6 +27,10 @@ urlpatterns = [
     path('create/', CreateBookingAndPayView.as_view(), name='booking-create-pay'),
     path('paystack/webhook/', csrf_exempt(PaystackWebhookView.as_view()), name='paystack-webhook'),
     path('paystack_callback_redirect/', paystack_callback_redirect, name='paystack_callback_redirect'),
+
+   # 3. Provider & Dispatch Operations Endpoints
+    path('provider/', OrganizationBookingsListView.as_view(), name='provider-bookings-list'), # GET /api/bookings/provider/ (or /api/provider/bookings/ depending on main urls.py)
+    path('legs/<uuid:leg_id>/accept/', AcceptBookingLegView.as_view(), name='accept-booking-leg'), # POST /api/bookings/legs/<leg_id>/accept/
 
     # 3. Dynamic Detail Endpoint
     path('detail/<str:reference_code>/', BookingDetailByRefView.as_view(), name='booking-detail'),
