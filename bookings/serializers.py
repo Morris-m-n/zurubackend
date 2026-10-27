@@ -95,6 +95,13 @@ class GoLegDetailSerializer(serializers.ModelSerializer):
 # 2. READOUT / FETCH SERIALIZERS (POLYMORPHIC MAPPING)
 # ==============================================================================
 
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import serializers
+
+from .models import TripLeg, StayLegDetail, RideLegDetail, GoLegDetail
+from services.models import ServiceMedia  # Adjust import path if needed
+
+
 class TripLegSerializer(serializers.ModelSerializer):
     provider_name = serializers.CharField(source="provider.business_name", read_only=True)
     service_summary = serializers.SerializerMethodField()
@@ -106,6 +113,7 @@ class TripLegSerializer(serializers.ModelSerializer):
         fields = [
             'id',
             'pillar',
+            'status',
             'is_primary',
             'unit_base_price',
             'leg_total_price',
@@ -120,10 +128,14 @@ class TripLegSerializer(serializers.ModelSerializer):
 
     def get_can_accept(self, obj) -> bool:
         """
-        Calculates execution permissions dynamically:
-        1. If a Ride service has an assigned_driver, ONLY that driver gets True.
-        2. Otherwise, permits the primary organization owner or unassigned fleet driver.
+        Dynamically calculates if the requesting user can accept this leg:
+        1. Leg status must be PENDING.
+        2. If a RIDE service has an assigned_driver, ONLY that driver gets True.
+        3. Otherwise, permits primary organization owner or unassigned fleet driver.
         """
+        if obj.status != TripLeg.Status.PENDING:
+            return False
+
         request = self.context.get('request')
         if not request or not request.user or request.user.is_anonymous:
             return False
@@ -134,15 +146,12 @@ class TripLegSerializer(serializers.ModelSerializer):
 
         current_provider = user_profile.provider_profile
 
-        # 1. Check Ride service delegated driver guardrail
-        if obj.pillar == TripLeg.Pillar.RIDE and hasattr(obj, 'ride_details') and obj.ride_details:
+        if obj.pillar == TripLeg.Pillar.RIDE:
             service_instance = obj.service
             assigned_driver = getattr(service_instance, 'assigned_driver', None)
-            
             if assigned_driver:
                 return assigned_driver.id == current_provider.id
 
-        # 2. Default Organizational Ownership Check
         effective_org = current_provider.organization or current_provider
         return obj.provider_id in [current_provider.id, effective_org.id]
 
@@ -195,7 +204,6 @@ class TripLegSerializer(serializers.ModelSerializer):
             return GoLegDetailSerializer(obj.go_details, context=context).data
         return None
 
-
 class BookingDetailSerializer(serializers.ModelSerializer):
     """Customer-facing Serializer displaying the full trip itinerary."""
     customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
@@ -232,10 +240,9 @@ from .serializers import TripLegSerializer
 class ProviderBookingListSerializer(serializers.ModelSerializer):
     """
     Provider-facing Serializer.
-    Filters the legs list so providers ONLY see their own legs and hides
-    unrelated trip legs and total trip pricing for privacy.
+    Exposes customer profile details and filters legs visible to the requesting provider.
     """
-    customer_name = serializers.CharField(source="customer.get_full_name", read_only=True)
+    customer_name = serializers.SerializerMethodField()
     customer_phone = serializers.SerializerMethodField()
     legs = serializers.SerializerMethodField()
 
@@ -251,6 +258,15 @@ class ProviderBookingListSerializer(serializers.ModelSerializer):
             'legs',
         ]
         read_only_fields = fields
+
+    def get_customer_name(self, obj) -> str:
+        customer = obj.customer
+        if hasattr(customer, 'profile'):
+            profile = customer.profile
+            full_name = f"{profile.first_name} {profile.last_name}".strip()
+            if full_name:
+                return full_name
+        return customer.get_full_name() or customer.username or customer.email
 
     def get_customer_phone(self, obj) -> str | None:
         customer = obj.customer
@@ -272,20 +288,18 @@ class ProviderBookingListSerializer(serializers.ModelSerializer):
 
         relevant_legs = []
         for leg in obj.legs.all():
-            # 1. Direct organizational ownership match
             if leg.provider_id in [provider.id, effective_org.id]:
                 relevant_legs.append(leg)
                 continue
 
-            # 2. Delegated driver check for RIDE services
             if leg.pillar == 'RIDE':
                 service_instance = leg.service
                 assigned_driver = getattr(service_instance, 'assigned_driver', None)
                 if assigned_driver and assigned_driver.id == provider.id:
                     relevant_legs.append(leg)
 
-        return TripLegSerializer(relevant_legs, many=True, context=self.context).data        
-
+        return TripLegSerializer(relevant_legs, many=True, context=self.context).data
+        
 # ==============================================================================
 # 3. BOOKING CREATION SERIALIZERS
 # ==============================================================================

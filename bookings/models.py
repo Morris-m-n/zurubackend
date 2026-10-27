@@ -15,9 +15,8 @@ from django.core.validators import MinValueValidator
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 
-
 # ==============================================================================
-# 1. MASTER BOOKING CONTAINER
+# 1. MASTER BOOKING CONTAINER (FINANCIAL ESCROW LIFECYCLE)
 # ==============================================================================
 
 class Booking(models.Model):
@@ -86,7 +85,7 @@ class Booking(models.Model):
         choices=Status.choices, 
         default=Status.PENDING,
         db_index=True,
-        help_text="Current lifecycle state of the booking."
+        help_text="Current financial lifecycle state of the master booking."
     )
     paystack_reference = models.CharField(
         max_length=100, 
@@ -127,7 +126,7 @@ class Booking(models.Model):
 
 
 # ==============================================================================
-# 2. POLYMORPHIC TRIP LEG MODEL
+# 2. POLYMORPHIC TRIP LEG MODEL (OPERATIONAL FULFILLMENT LIFECYCLE)
 # ==============================================================================
 
 class TripLeg(models.Model):
@@ -136,12 +135,20 @@ class TripLeg(models.Model):
     
     Uses Django ContentTypes (GenericForeignKey) to polymorphicly link to concrete 
     service models (`StayService`, `RideService`, or `GoService`) without tight coupling.
+    Tracks provider/driver operational acceptance and completion.
     """
 
     class Pillar(models.TextChoices):
         STAY = 'STAY', 'Stay / Accommodation'
         RIDE = 'RIDE', 'Ride / Transport'
         GO = 'GO', 'Go / Tour & Experience'
+
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending Acceptance'
+        ACCEPTED = 'ACCEPTED', 'Accepted'
+        IN_PROGRESS = 'IN_PROGRESS', 'In Progress'
+        COMPLETED = 'COMPLETED', 'Completed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
 
     # --- Primary Identity & Parent Relation ---
     id = models.UUIDField(
@@ -197,7 +204,14 @@ class TripLeg(models.Model):
         help_text="Final calculated line-item price (e.g., unit_base_price x nights)."
     )
 
-    # --- Completion & Fulfillment State ---
+    # --- Operational Fulfillment State ---
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+        help_text="Fulfillment lifecycle state for this specific leg."
+    )
     is_completed = models.BooleanField(
         default=False,
         help_text="Flag indicating whether this specific leg has been completed."
@@ -217,8 +231,7 @@ class TripLeg(models.Model):
 
     def __str__(self):
         """Returns readable summary string for administrative monitoring."""
-        return f"{self.pillar} Leg ({self.object_id}) - {self.booking.reference_code}"
-
+        return f"{self.pillar} Leg ({self.object_id}) [{self.status}] - {self.booking.reference_code}"
 
 # ==============================================================================
 # 3. PILLAR-SPECIFIC LEG DETAILS (ONE-TO-ONE EXTENSIONS)

@@ -527,10 +527,21 @@ class OrganizationBookingsListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+import logging
+from django.shortcuts import get_object_or_404
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+from .models import TripLeg
+
+logger = logging.getLogger(__name__)
+
+
 class AcceptBookingLegView(APIView):
     """
     POST /api/provider/legs/{leg_id}/accept/
-    Enforces delegated driver permissions before accepting an order leg.
+    Enforces driver delegation guardrails and sets leg.status to ACCEPTED.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -569,18 +580,15 @@ class AcceptBookingLegView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Update leg fulfillment status
-        leg.is_completed = False
-        if hasattr(leg, "status"):
-            setattr(leg, "status", "ACCEPTED")
-            leg.save(update_fields=["status"])
-        else:
-            leg.save()
+        # Update operational fulfillment status directly on the model
+        leg.status = TripLeg.Status.ACCEPTED
+        leg.save(update_fields=["status"])
 
         return Response(
             {
                 "detail": "Booking order successfully accepted.", 
-                "leg_id": str(leg.id)
+                "leg_id": str(leg.id),
+                "status": leg.status
             },
             status=status.HTTP_200_OK,
         )
