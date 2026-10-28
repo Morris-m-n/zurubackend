@@ -527,21 +527,93 @@ class OrganizationBookingsListView(APIView):
             status=status.HTTP_200_OK,
         )
 
+# import logging
+# from django.shortcuts import get_object_or_404
+# from rest_framework import status, permissions
+# from rest_framework.views import APIView
+# from rest_framework.response import Response
+
+# from .models import TripLeg
+
+# logger = logging.getLogger(__name__)
+
+
+# class AcceptBookingLegView(APIView):
+#     """
+#     POST /api/provider/legs/{leg_id}/accept/
+#     Enforces driver delegation guardrails and sets leg.status to ACCEPTED.
+#     """
+#     permission_classes = [permissions.IsAuthenticated]
+
+#     def post(self, request, leg_id, *args, **kwargs):
+#         user_profile = getattr(request.user, "profile", None)
+#         if not user_profile or not hasattr(user_profile, "provider_profile"):
+#             return Response(
+#                 {"detail": "User is not a registered provider."},
+#                 status=status.HTTP_403_FORBIDDEN,
+#             )
+
+#         current_provider = user_profile.provider_profile
+#         leg = get_object_or_404(
+#             TripLeg.objects.select_related("provider", "provider__organization"), 
+#             id=leg_id
+#         )
+
+#         # 1. Delegated Driver Guardrail check
+#         if leg.pillar == TripLeg.Pillar.RIDE and hasattr(leg, "ride_details") and leg.ride_details:
+#             service_instance = leg.service
+#             assigned_driver = getattr(service_instance, "assigned_driver", None)
+            
+#             if assigned_driver and assigned_driver.id != current_provider.id:
+#                 return Response(
+#                     {
+#                         "detail": f"Only the delegated driver ({assigned_driver.business_name}) can accept this trip."
+#                     },
+#                     status=status.HTTP_403_FORBIDDEN,
+#                 )
+
+#         # 2. Organizational Ownership check
+#         effective_org = current_provider.organization or current_provider
+#         if leg.provider_id not in [current_provider.id, effective_org.id]:
+#             return Response(
+#                 {"detail": "You do not have permission to modify this booking leg."},
+#                 status=status.HTTP_403_FORBIDDEN,
+#             )
+
+#         # Update operational fulfillment status directly on the model
+#         leg.status = TripLeg.Status.ACCEPTED
+#         leg.save(update_fields=["status"])
+
+#         return Response(
+#             {
+#                 "detail": "Booking order successfully accepted.", 
+#                 "leg_id": str(leg.id),
+#                 "status": leg.status
+#             },
+#             status=status.HTTP_200_OK,
+#         )
+
+
 import logging
 from django.shortcuts import get_object_or_404
 from rest_framework import status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from channels.layers import get_channel_layer
+from asgiref.sync import async_to_sync
 
 from .models import TripLeg
+from notifications.utils import send_notification  # Adjust import path to your notification helper
 
 logger = logging.getLogger(__name__)
 
 
-class AcceptBookingLegView(APIView):
+class StartTripLegView(APIView):
     """
-    POST /api/provider/legs/{leg_id}/accept/
-    Enforces driver delegation guardrails and sets leg.status to ACCEPTED.
+    POST /api/provider/legs/{leg_id}/start/
+    Triggers transition from PENDING/ACCEPTED -> IN_PROGRESS.
+    Updates provider operational flags (is_busy=True, is_online=True),
+    broadcasts live status across Channels & dispatches FCM push notification.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -555,7 +627,12 @@ class AcceptBookingLegView(APIView):
 
         current_provider = user_profile.provider_profile
         leg = get_object_or_404(
-            TripLeg.objects.select_related("provider", "provider__organization"), 
+            TripLeg.objects.select_related(
+                "provider", 
+                "provider__organization", 
+                "booking", 
+                "booking__customer"
+            ), 
             id=leg_id
         )
 
@@ -567,7 +644,7 @@ class AcceptBookingLegView(APIView):
             if assigned_driver and assigned_driver.id != current_provider.id:
                 return Response(
                     {
-                        "detail": f"Only the delegated driver ({assigned_driver.business_name}) can accept this trip."
+                        "detail": f"Only the delegated driver ({assigned_driver.business_name}) can start this trip."
                     },
                     status=status.HTTP_403_FORBIDDEN,
                 )
@@ -580,15 +657,66 @@ class AcceptBookingLegView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Update operational fulfillment status directly on the model
-        leg.status = TripLeg.Status.ACCEPTED
+        # 3. State Transition Guardrail
+        if leg.status in [TripLeg.Status.COMPLETED, TripLeg.Status.CANCELLED]:
+            return Response(
+                {"detail": f"Cannot start a leg that is already {leg.status.lower()}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 4. Transition leg status to IN_PROGRESS
+        leg.status = TripLeg.Status.IN_PROGRESS
         leg.save(update_fields=["status"])
+
+        # 5. Update Provider Operational Flags
+        # Set is_busy=True (on active ride) and force is_online=True (broadcasting)
+        current_provider.is_busy = True
+        current_provider.is_online = True
+        current_provider.save(update_fields=["is_busy", "is_online"])
+
+        # 6. Broadcast status update across Channels
+        channel_layer = get_channel_layer()
+        ride_group_name = f"ride_{leg.id}"
+        
+        async_to_sync(channel_layer.group_send)(
+            ride_group_name,
+            {
+                "type": "leg_status_update",
+                "leg_id": str(leg.id),
+                "status": leg.status,
+                "pillar": leg.pillar,
+                "message": f"{leg.pillar} leg has started. Live location streaming is now active."
+            }
+        )
+
+        # 7. Dispatch FCM Push Notification to Customer
+        try:
+            driver_name = current_provider.business_name or f"{request.user.first_name} {request.user.last_name}".strip()
+            title = "Your Ride Has Started! 🚗"
+            message = f"{driver_name} is on the way. Tap to track live location."
+
+            send_notification(
+                recipient=leg.booking.customer,
+                title=title,
+                message=message,
+                notification_type="RIDE_STARTED",
+                metadata={
+                    "booking_id": str(leg.booking.id),
+                    "leg_id": str(leg.id),
+                    "pillar": leg.pillar,
+                    "provider_id": str(current_provider.id),
+                    "click_action": "OPEN_RIDE_TRACKING"
+                }
+            )
+        except Exception as e:
+            logger.error(f"Failed to dispatch FCM start ride notification for leg {leg.id}: {e}")
 
         return Response(
             {
-                "detail": "Booking order successfully accepted.", 
+                "detail": f"{leg.get_pillar_display()} leg successfully started.", 
                 "leg_id": str(leg.id),
-                "status": leg.status
+                "status": leg.status,
+                "websocket_group": ride_group_name
             },
             status=status.HTTP_200_OK,
         )
