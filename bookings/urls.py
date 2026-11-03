@@ -12,7 +12,8 @@ from .views import (
     UserBookingsListView,
     OrganizationBookingsListView,
     # AcceptBookingLegView,
-    StartTripLegView
+    StartTripLegView,
+    CompleteTripLegView
 )
 
 app_name = 'bookings'
@@ -34,6 +35,7 @@ urlpatterns = [
     # path('legs/<uuid:leg_id>/accept/', AcceptBookingLegView.as_view(), name='accept-booking-leg'), # POST /api/bookings/legs/<leg_id>/accept/
 
     path('provider/legs/<uuid:leg_id>/start/', StartTripLegView.as_view(), name='start-trip-leg'),
+    path("provider/legs/<uuid:leg_id>/complete/", CompleteTripLegView.as_view(), name="complete-trip-leg"),
 
     # 3. Dynamic Detail Endpoint
     path('detail/<str:reference_code>/', BookingDetailByRefView.as_view(), name='booking-detail'),

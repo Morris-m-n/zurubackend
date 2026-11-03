@@ -61,8 +61,18 @@ class StayLegDetailSerializer(serializers.ModelSerializer):
         ]
 
 
+from decimal import Decimal
+from rest_framework import serializers
+from .models import RideLegDetail, TripLeg
+
+
 class RideLegDetailSerializer(serializers.ModelSerializer):
-    """Serializer for RIDE pillar parameters."""
+    """Serializer for RIDE pillar parameters with explicit float fields for coordinates."""
+    pickup_latitude = serializers.FloatField()
+    pickup_longitude = serializers.FloatField()
+    dropoff_latitude = serializers.FloatField()
+    dropoff_longitude = serializers.FloatField()
+
     class Meta:
         model = RideLegDetail
         fields = [
@@ -76,7 +86,6 @@ class RideLegDetailSerializer(serializers.ModelSerializer):
             'passengers_count',
             'driver_notes',
         ]
-
     def validate(self, data):
         for field in ['pickup_latitude', 'pickup_longitude', 'dropoff_latitude', 'dropoff_longitude']:
             if field in data and data[field] is not None:

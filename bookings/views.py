@@ -449,15 +449,6 @@ logger = logging.getLogger(__name__)
 
 
 class OrganizationBookingsListView(APIView):
-    """
-    GET /api/provider/bookings/
-    Fetches bookings containing legs owned by or assigned to the authenticated provider.
-    
-    Privacy Enforcement:
-      - Uses ProviderBookingListSerializer to expose ONLY the specific legs owned 
-        by or assigned to the requesting provider/driver.
-      - Hides unrelated itinerary legs and total trip pricing.
-    """
     permission_classes = [permissions.IsAuthenticated]
 
     def _get_provider_profile(self, user):
@@ -473,11 +464,9 @@ class OrganizationBookingsListView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Resolve effective organization hierarchy
         effective_org = provider_profile.organization or provider_profile
         is_member = provider_profile.organization is not None
 
-        # Filter bookings containing legs tied to the provider or parent org
         if is_member:
             legs_filter = (
                 Q(legs__provider=provider_profile) | 
@@ -518,15 +507,18 @@ class OrganizationBookingsListView(APIView):
             queryset, many=True, context={"request": request}
         )
 
-        return Response(
-            {
-                "count": queryset.count(),
-                "filter": status_filter,
-                "bookings": serializer.data,
-            },
-            status=status.HTTP_200_OK,
-        )
+        response_data = {
+            "count": queryset.count(),
+            "filter": status_filter,
+            "bookings": serializer.data,
+        }
 
+        # Log payload for inspection
+        logger.info(f"[PROVIDER BOOKINGS FETCH] User: {request.user.email} | Count: {queryset.count()}")
+        logger.debug(f"[PROVIDER BOOKINGS PAYLOAD] {response_data}")
+
+        return Response(response_data, status=status.HTTP_200_OK)
+        
 # import logging
 # from django.shortcuts import get_object_or_404
 # from rest_framework import status, permissions
@@ -717,6 +709,147 @@ class StartTripLegView(APIView):
                 "leg_id": str(leg.id),
                 "status": leg.status,
                 "websocket_group": ride_group_name
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+import logging
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import status, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from channels.layers import get_channel_layer
+from asgiref.sync import async_to_sync
+
+from .models import TripLeg, Booking
+
+logger = logging.getLogger(__name__)
+
+
+class CompleteTripLegView(APIView):
+    """
+    POST /api/provider/legs/{leg_id}/complete/
+    Marks an in-progress trip leg as COMPLETED:
+    1. Sets leg.status = COMPLETED, leg.is_completed = True, completed_at = now().
+    2. Resets provider.is_busy = False (re-enables dispatch availability).
+    3. Evaluates master booking completion (if all legs are finished).
+    4. Broadcasts completion over WebSocket & sends FCM push notification.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, leg_id, *args, **kwargs):
+        user_profile = getattr(request.user, "profile", None)
+        if not user_profile or not hasattr(user_profile, "provider_profile"):
+            return Response(
+                {"detail": "User is not a registered provider."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        current_provider = user_profile.provider_profile
+        leg = get_object_or_404(
+            TripLeg.objects.select_related(
+                "provider",
+                "provider__organization",
+                "booking",
+                "booking__customer"
+            ),
+            id=leg_id
+        )
+
+        # 1. Delegated Driver Guardrail check (for RIDE pillar)
+        if leg.pillar == TripLeg.Pillar.RIDE and hasattr(leg, "ride_details") and leg.ride_details:
+            service_instance = leg.service
+            assigned_driver = getattr(service_instance, "assigned_driver", None)
+
+            if assigned_driver and assigned_driver.id != current_provider.id:
+                return Response(
+                    {
+                        "detail": f"Only the delegated driver ({assigned_driver.business_name}) can complete this trip."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        # 2. Organizational Ownership check
+        effective_org = current_provider.organization or current_provider
+        if leg.provider_id not in [current_provider.id, effective_org.id]:
+            return Response(
+                {"detail": "You do not have permission to modify this booking leg."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # 3. State Guardrail: Must be IN_PROGRESS to complete
+        if leg.status != TripLeg.Status.IN_PROGRESS:
+            return Response(
+                {"detail": f"Cannot complete a trip leg that is currently in '{leg.status}' state."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        now = timezone.now()
+
+        # 4. Update Leg State
+        leg.status = TripLeg.Status.COMPLETED
+        leg.is_completed = True
+        leg.completed_at = now
+        leg.save(update_fields=["status", "is_completed", "completed_at"])
+
+        # 5. Reset Provider Operational Busy Flag
+        current_provider.is_busy = False
+        current_provider.save(update_fields=["is_busy"])
+
+        # 6. Evaluate Master Booking Completion State
+        booking = leg.booking
+        all_legs_completed = not booking.legs.filter(is_completed=False).exists()
+        if all_legs_completed:
+            booking.status = Booking.Status.COMPLETED
+            booking.save(update_fields=["status"])
+
+        # 7. Broadcast completion via WebSocket Channels
+        channel_layer = get_channel_layer()
+        ride_group_name = f"ride_{leg.id}"
+
+        async_to_sync(channel_layer.group_send)(
+            ride_group_name,
+            {
+                "type": "leg_status_update",
+                "leg_id": str(leg.id),
+                "status": leg.status,
+                "pillar": leg.pillar,
+                "booking_status": booking.status,
+                "message": f"Your {leg.get_pillar_display()} leg has been completed."
+            }
+        )
+
+        # 8. Dispatch FCM Push Notification to Customer
+        try:
+            driver_name = current_provider.business_name or f"{request.user.first_name} {request.user.last_name}".strip()
+            title = "Trip Completed! 🎉"
+            message = f"You have arrived at your destination with {driver_name}. Thanks for traveling with Zuru!"
+
+            send_notification(
+                recipient=booking.customer,
+                title=title,
+                message=message,
+                notification_type="RIDE_COMPLETED",
+                metadata={
+                    "booking_id": str(booking.id),
+                    "leg_id": str(leg.id),
+                    "pillar": leg.pillar,
+                    "provider_id": str(current_provider.id),
+                    "click_action": "OPEN_BOOKING_SUMMARY"
+                }
+            )
+        except Exception as e:
+            logger.error(f"Failed to dispatch FCM completion notification for leg {leg.id}: {e}")
+
+        return Response(
+            {
+                "detail": f"{leg.get_pillar_display()} leg marked as completed.",
+                "leg_id": str(leg.id),
+                "status": leg.status,
+                "is_busy": current_provider.is_busy,
+                "master_booking_status": booking.status
             },
             status=status.HTTP_200_OK,
         )
