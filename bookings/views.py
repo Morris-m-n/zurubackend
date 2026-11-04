@@ -39,13 +39,43 @@ from rest_framework import status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
-from services.models import RideService
-from .services.calculators.ride_calculator import RidePriceCalculator, GoogleRoutingService
+import hashlib
+import hmac
+import json
+import traceback
+from decimal import Decimal
 
+from django.conf import settings
+from django.db import transaction
+from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseForbidden
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from services.models import StayService, RideService, GoService
+
+from .models import Booking
+from .serializers import CreateBookingSerializer
+from .services.calculators.ride_calculator import RidePriceCalculator, GoogleRoutingService
+from .services.calculators.stay_calculator import StayPriceCalculator
+from .services.calculators.go_calculator import GoPriceCalculator
+
+# NOTE: APPROVED_STATUS was used in your original file but never shown.
+# Make sure it is defined or imported here, e.g.:
+# from services.models import APPROVED_STATUS
+
+
+# ==============================================================================
+# 1. PRICE ESTIMATE ENDPOINTS
+# ==============================================================================
 
 class EstimateRideFareView(APIView):
     """
-    POST /api/bookings/ride/
+    POST /api/bookings/estimate-price/ride/
     """
     permission_classes = [permissions.AllowAny]
 
@@ -65,12 +95,11 @@ class EstimateRideFareView(APIView):
         distance_km = request.data.get("distance_km")
         duration_minutes = request.data.get("duration_minutes")
 
-        # 🌟 Print coordinates to terminal
         print("\n================ [ROUTE LOCATION LOG] ================")
-        print(f"  📍 Pickup (Origin)     : Lat = {origin_lat}, Lng = {origin_lng}")
-        print(f"  🏁 Drop-off (Dest)     : Lat = {dest_lat}, Lng = {dest_lng}")
-        print(f"  📏 Input Distance      : {distance_km} km")
-        print(f"  ⏱️ Input Duration      : {duration_minutes} mins")
+        print(f"  Pickup (Origin)  : Lat = {origin_lat}, Lng = {origin_lng}")
+        print(f"  Drop-off (Dest)  : Lat = {dest_lat}, Lng = {dest_lng}")
+        print(f"  Input Distance   : {distance_km} km")
+        print(f"  Input Duration   : {duration_minutes} mins")
         print("=====================================================\n")
 
         # 2. Server-side resolution via Google Matrix API
@@ -80,13 +109,13 @@ class EstimateRideFareView(APIView):
                     origin_lat=float(origin_lat),
                     origin_lng=float(origin_lng),
                     dest_lat=float(dest_lat),
-                    dest_lng=float(dest_lng)
+                    dest_lng=float(dest_lng),
                 )
                 distance_km = route_data["distance_km"]
                 duration_minutes = route_data["duration_minutes"]
                 print(f"[GOOGLE MATRIX SUCCESS] Resolved Distance: {distance_km} km | Duration: {duration_minutes} mins")
             except Exception as exc:
-                print(f"[GOOGLE MATRIX ERROR] Falling back to request data: {str(exc)}")
+                print(f"[GOOGLE MATRIX ERROR] Falling back to request data: {exc}")
 
         # 3. Calculate fare
         try:
@@ -96,17 +125,21 @@ class EstimateRideFareView(APIView):
                 duration_minutes=float(duration_minutes) if duration_minutes is not None else None,
                 rental_days=request.data.get("rental_days"),
                 rental_hours=request.data.get("rental_hours"),
-                surge_multiplier=float(request.data.get("surge_multiplier", 1.0)),
+                # Surge is resolved server-side; matches the booking-creation path.
+                surge_multiplier=1.0,
             )
+            print(f"[ZURU ESTIMATE] RIDE quote for service {service_id}: {quote}")
             return Response(quote, status=status.HTTP_200_OK)
 
         except Exception as e:
+            print(f"[ZURU ESTIMATE ERROR] RIDE quote failed for service {service_id}: {e}")
+            traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-            
+
 
 class EstimateStayPriceView(APIView):
     """
-    POST /api/bookings/stay/
+    POST /api/bookings/estimate-price/stay/
     """
     permission_classes = [permissions.AllowAny]
 
@@ -118,20 +151,25 @@ class EstimateStayPriceView(APIView):
         stay_service = get_object_or_404(StayService, id=service_id, status=APPROVED_STATUS)
 
         try:
+            nights = int(request.data.get("nights", 1))
+            guests = int(request.data.get("guests", 1))
+            print(f"[ZURU ESTIMATE] STAY request: service={service_id} nights={nights} guests={guests}")
+
             calculator = StayPriceCalculator(service=stay_service)
-            quote = calculator.calculate_quote(
-                nights=int(request.data.get("nights", 1)),
-                guests=int(request.data.get("guests", 1)),
-            )
+            quote = calculator.calculate_quote(nights=nights, guests=guests)
+
+            print(f"[ZURU ESTIMATE] STAY quote: {quote}")
             return Response(quote, status=status.HTTP_200_OK)
 
         except Exception as e:
+            print(f"[ZURU ESTIMATE ERROR] STAY quote failed for service {service_id}: {e}")
+            traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class EstimateGoPriceView(APIView):
     """
-    POST /api/bookings/go/
+    POST /api/bookings/estimate-price/go/
     """
     permission_classes = [permissions.AllowAny]
 
@@ -143,13 +181,18 @@ class EstimateGoPriceView(APIView):
         go_service = get_object_or_404(GoService, id=service_id, status=APPROVED_STATUS)
 
         try:
+            participants = int(request.data.get("participants", 1))
+            print(f"[ZURU ESTIMATE] GO request: service={service_id} participants={participants}")
+
             calculator = GoPriceCalculator(service=go_service)
-            quote = calculator.calculate_quote(
-                participants=int(request.data.get("participants", 1)),
-            )
+            quote = calculator.calculate_quote(participants=participants)
+
+            print(f"[ZURU ESTIMATE] GO quote: {quote}")
             return Response(quote, status=status.HTTP_200_OK)
 
         except Exception as e:
+            print(f"[ZURU ESTIMATE ERROR] GO quote failed for service {service_id}: {e}")
+            traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -164,40 +207,67 @@ class CreateBookingAndPayView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, *args, **kwargs):
+        print("\n================ [ZURU BOOKING CREATE] ================")
+        print(f"[ZURU BOOKING] User: {request.user.id}")
+        print(f"[ZURU BOOKING] Incoming payload: {json.dumps(request.data, default=str, indent=2)}")
+
         serializer = CreateBookingSerializer(data=request.data, context={'request': request})
-        serializer.is_valid(raise_exception=True)
 
-        # 1. Persist master Booking & TripLeg records to DB (Status: PENDING)
-        booking = serializer.save()
-        print(f"[ZURU INFO] Created pending booking {booking.reference_code} for user {request.user.id}")
+        # Stage 1: input validation
+        if not serializer.is_valid():
+            print(f"[ZURU BOOKING] STAGE 1 FAILED (input validation): {serializer.errors}")
+            print("=======================================================\n")
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        print("[ZURU BOOKING] STAGE 1 OK: input valid")
 
+        # Stage 2: persist booking and calculate prices
         try:
-            # 2. Call Paystack gateway to initialize transaction
+            booking = serializer.save()
+        except Exception as exc:
+            # DRF ValidationError carries .detail; anything else is a crash
+            detail = getattr(exc, "detail", None)
+            if detail is not None:
+                print(f"[ZURU BOOKING] STAGE 2 FAILED (pricing/creation): {detail}")
+            else:
+                print(f"[ZURU BOOKING] STAGE 2 CRASHED: {exc}")
+                traceback.print_exc()
+            print("=======================================================\n")
+            raise
+
+        print(f"[ZURU BOOKING] STAGE 2 OK: {booking.reference_code} total={booking.total_amount} "
+              f"commission={booking.platform_commission} payout={booking.provider_payout_total}")
+        for leg in booking.legs.all():
+            print(f"[ZURU BOOKING]   leg {leg.pillar}: base={leg.unit_base_price} total={leg.leg_total_price}")
+
+        # Stage 3: Paystack initialization
+        try:
             paystack_data = PaystackPaymentService.initialize_booking_payment(
                 booking=booking,
-                user_email=request.user.email
+                user_email=request.user.email,
             )
+            print(f"[ZURU BOOKING] STAGE 3 OK: Paystack ref {paystack_data['reference']}")
 
-            # 3. Update booking record with gateway reference
             booking.paystack_reference = paystack_data['reference']
             booking.save(update_fields=['paystack_reference', 'updated_at'])
 
-            # 4. Respond to client app with checkout URL & session metadata
+            print("=======================================================\n")
             return Response({
                 "status": "SUCCESS",
                 "booking_reference": booking.reference_code,
                 "total_amount": booking.total_amount,
                 "currency": booking.currency,
                 "authorization_url": paystack_data['authorization_url'],
-                "access_code": paystack_data['access_code']
+                "access_code": paystack_data['access_code'],
             }, status=status.HTTP_201_CREATED)
 
         except Exception as exc:
-            print(f"[ZURU ERROR] Paystack initialization failed for booking {booking.reference_code}: {str(exc)}")
+            print(f"[ZURU BOOKING] STAGE 3 FAILED (Paystack) for {booking.reference_code}: {exc}")
+            traceback.print_exc()
+            print("=======================================================\n")
             return Response({
                 "status": "ERROR",
                 "message": f"Payment initialization failed: {str(exc)}",
-                "booking_reference": booking.reference_code
+                "booking_reference": booking.reference_code,
             }, status=status.HTTP_400_BAD_REQUEST)
 
 
@@ -224,7 +294,7 @@ class PaystackWebhookView(APIView):
         computed_signature = hmac.new(
             secret_key,
             msg=request.body,
-            digestmod=hashlib.sha512
+            digestmod=hashlib.sha512,
         ).hexdigest()
 
         if not hmac.compare_digest(computed_signature, paystack_signature):
@@ -238,25 +308,43 @@ class PaystackWebhookView(APIView):
             return HttpResponseBadRequest("Invalid JSON body")
 
         event_type = payload.get('event')
+        print(f"[ZURU WEBHOOK] Received event: {event_type}")
 
         if event_type == 'charge.success':
             data = payload.get('data', {})
             reference = data.get('reference')
             paid_status = data.get('status')
-            amount_paid_subunit = data.get('amount') 
+            amount_paid_subunit = data.get('amount')
+            currency = data.get('currency')
+
+            print(f"[ZURU WEBHOOK] ref={reference} status={paid_status} amount={amount_paid_subunit} currency={currency}")
 
             if paid_status == 'success' and reference:
                 with transaction.atomic():
                     try:
                         booking = Booking.objects.select_for_update().get(reference_code=reference)
 
-                        if booking.status in [Booking.Status.HELD_IN_ESCROW, Booking.Status.COMPLETED, Booking.Status.RELEASED]:
+                        if booking.status in [
+                            Booking.Status.HELD_IN_ESCROW,
+                            Booking.Status.COMPLETED,
+                            Booking.Status.RELEASED,
+                        ]:
                             print(f"[ZURU INFO] Webhook idempotency trigger: Booking {reference} already processed.")
                             return HttpResponse(status=200)
 
-                        expected_amount_subunit = int(booking.total_amount * 100)
+                        expected_amount_subunit = int((booking.total_amount * 100).to_integral_value())
+                        expected_currency = getattr(booking, 'currency', 'KES')
+
+                        if amount_paid_subunit is None or currency != expected_currency:
+                            print(f"[ZURU FRAUD ALERT] Bad amount/currency for booking {reference}. "
+                                  f"Paid: {amount_paid_subunit} {currency}, Expected: {expected_amount_subunit} {expected_currency}")
+                            booking.status = Booking.Status.CANCELLED
+                            booking.save(update_fields=['status', 'updated_at'])
+                            return HttpResponse(status=200)
+
                         if amount_paid_subunit < expected_amount_subunit:
-                            print(f"[ZURU FRAUD ALERT] Underpayment for booking {reference}. Paid: {amount_paid_subunit}, Expected: {expected_amount_subunit}")
+                            print(f"[ZURU FRAUD ALERT] Underpayment for booking {reference}. "
+                                  f"Paid: {amount_paid_subunit}, Expected: {expected_amount_subunit}")
                             booking.status = Booking.Status.CANCELLED
                             booking.save(update_fields=['status', 'updated_at'])
                             return HttpResponse(status=200)
@@ -271,7 +359,6 @@ class PaystackWebhookView(APIView):
                         print(f"[ZURU ERROR] Webhook processing error: Booking reference {reference} not found in DB.")
 
         return HttpResponse(status=200)
-
 
 # ==============================================================================
 # 4. REDIRECT & BOOKING DETAIL VIEWS
