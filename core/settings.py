@@ -75,6 +75,8 @@ INSTALLED_APPS = [
     "channels",
     "tracking",
     "bookings",
+
+    "wallets"
 ]
 
 # Core ASGI configuration settings

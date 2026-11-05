@@ -64,11 +64,6 @@ from .services.calculators.ride_calculator import RidePriceCalculator, GoogleRou
 from .services.calculators.stay_calculator import StayPriceCalculator
 from .services.calculators.go_calculator import GoPriceCalculator
 
-# NOTE: APPROVED_STATUS was used in your original file but never shown.
-# Make sure it is defined or imported here, e.g.:
-# from services.models import APPROVED_STATUS
-
-
 # ==============================================================================
 # 1. PRICE ESTIMATE ENDPOINTS
 # ==============================================================================
@@ -275,11 +270,30 @@ class CreateBookingAndPayView(APIView):
 # 3. PAYSTACK WEBHOOK RECEIVER & ESCROW TRANSITION
 # ==============================================================================
 
+import hmac
+import hashlib
+import json
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import transaction
+from django.http import HttpResponse, HttpResponseForbidden, HttpResponseBadRequest
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
+from rest_framework import permissions, status
+from rest_framework.views import APIView
+
+from .models import Booking
+from wallets.models import ProviderWallet, WalletTransaction
+
+
 @method_decorator(csrf_exempt, name='dispatch')
 class PaystackWebhookView(APIView):
     """
     Asynchronous Webhook Receiver for Paystack Payment Event Callbacks.
     Security is strictly enforced via HMAC-SHA512 header verification.
+    Automatically credits provider pending balances upon successful payment.
     """
     permission_classes = [permissions.AllowAny]
     authentication_classes = []
@@ -322,8 +336,10 @@ class PaystackWebhookView(APIView):
             if paid_status == 'success' and reference:
                 with transaction.atomic():
                     try:
+                        # Lock the booking row for update
                         booking = Booking.objects.select_for_update().get(reference_code=reference)
 
+                        # Check idempotency
                         if booking.status in [
                             Booking.Status.HELD_IN_ESCROW,
                             Booking.Status.COMPLETED,
@@ -335,6 +351,7 @@ class PaystackWebhookView(APIView):
                         expected_amount_subunit = int((booking.total_amount * 100).to_integral_value())
                         expected_currency = getattr(booking, 'currency', 'KES')
 
+                        # Verify currency and null checks
                         if amount_paid_subunit is None or currency != expected_currency:
                             print(f"[ZURU FRAUD ALERT] Bad amount/currency for booking {reference}. "
                                   f"Paid: {amount_paid_subunit} {currency}, Expected: {expected_amount_subunit} {expected_currency}")
@@ -342,6 +359,7 @@ class PaystackWebhookView(APIView):
                             booking.save(update_fields=['status', 'updated_at'])
                             return HttpResponse(status=200)
 
+                        # Verify underpayment
                         if amount_paid_subunit < expected_amount_subunit:
                             print(f"[ZURU FRAUD ALERT] Underpayment for booking {reference}. "
                                   f"Paid: {amount_paid_subunit}, Expected: {expected_amount_subunit}")
@@ -349,17 +367,54 @@ class PaystackWebhookView(APIView):
                             booking.save(update_fields=['status', 'updated_at'])
                             return HttpResponse(status=200)
 
+                        # 1. Update Booking Status to Escrow
                         booking.status = Booking.Status.HELD_IN_ESCROW
                         booking.paid_at = timezone.now()
                         booking.save(update_fields=['status', 'paid_at', 'updated_at'])
 
-                        print(f"[ZURU SUCCESS] Booking {reference} successfully transitioned to HELD_IN_ESCROW.")
+                        # 2. Process Multi-Pillar Provider Escrow Balances
+                        for leg in booking.legs.select_related('provider').all():
+                            provider = leg.provider
+                            if not provider:
+                                print(f"[ZURU WARNING] Leg {leg.id} on booking {reference} has no assigned provider.")
+                                continue
+
+                            # Get or create the provider's wallet with row locking
+                            wallet, _ = ProviderWallet.objects.select_for_update().get_or_create(
+                                provider=provider,
+                                defaults={'currency': booking.currency}
+                            )
+
+                            leg_gross = leg.leg_total_price
+                            leg_fee = getattr(leg, 'platform_commission', Decimal('0.00'))
+                            leg_net_payout = getattr(leg, 'provider_payout', leg_gross - leg_fee)
+
+                            # Create pending escrow ledger record
+                            WalletTransaction.objects.create(
+                                wallet=wallet,
+                                booking_leg=leg,
+                                transaction_type=WalletTransaction.TransactionType.ESCROW_CREDIT,
+                                status=WalletTransaction.Status.PENDING,
+                                gross_amount=leg_gross,
+                                platform_fee=leg_fee,
+                                amount=leg_net_payout,
+                                reference=f"ESC-{booking.reference_code}-{leg.id.hex[:6]}",
+                                description=f"Escrow hold for {leg.pillar} leg on booking #{booking.reference_code}"
+                            )
+
+                            # Credit pending balance
+                            wallet.pending_balance += leg_net_payout
+                            wallet.save(update_fields=['pending_balance', 'updated_at'])
+                            
+                            print(f"[ZURU WALLET] Credited {leg_net_payout} {wallet.currency} to pending balance of {provider}")
+
+                        print(f"[ZURU SUCCESS] Booking {reference} successfully transitioned to HELD_IN_ESCROW and wallets updated.")
 
                     except Booking.DoesNotExist:
                         print(f"[ZURU ERROR] Webhook processing error: Booking reference {reference} not found in DB.")
 
         return HttpResponse(status=200)
-
+        
 # ==============================================================================
 # 4. REDIRECT & BOOKING DETAIL VIEWS
 # ==============================================================================
