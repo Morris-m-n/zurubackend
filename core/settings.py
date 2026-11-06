@@ -63,6 +63,8 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'corsheaders',
+    'django_celery_beat',
+    'django_celery_results',
     
     # Local apps
     'users',
@@ -78,6 +80,20 @@ INSTALLED_APPS = [
 
     "wallets"
 ]
+
+# Celery Configuration
+CELERY_BROKER_URL = 'redis://127.0.0.1:6379/0'
+CELERY_RESULT_BACKEND = 'django-db'
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = 'Africa/Nairobi'
+
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    'client_name': 'zuru-worker',
+    'global_keyprefix': 'celery:',
+    'health_check_interval': 15,
+}
 
 # Core ASGI configuration settings
 
@@ -243,3 +259,5 @@ PAYSTACK_SECRET_KEY = env("PAYSTACK_SECRET_KEY")
 # PAYSTACK_CANCEL_URL = f"{API_BASE_URL}/api/bookings/paystack_cancel_redirect/"
 
 # npx localtunnel --port 8000 --subdomain zuru-api-dev
+# celery -A core worker --loglevel=info -P solo
+# celery -A core beat --loglevel=info

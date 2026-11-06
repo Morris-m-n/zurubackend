@@ -870,14 +870,32 @@ from .models import TripLeg, Booking
 logger = logging.getLogger(__name__)
 
 
+import logging
+from django.db import transaction
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
+
+from .models import Booking, TripLeg
+from wallets.views import release_leg_escrow
+from notifications.utils import send_notification  # Adjust import to match your notification module
+
+logger = logging.getLogger(__name__)
+
+
 class CompleteTripLegView(APIView):
     """
     POST /api/provider/legs/{leg_id}/complete/
     Marks an in-progress trip leg as COMPLETED:
     1. Sets leg.status = COMPLETED, leg.is_completed = True, completed_at = now().
-    2. Resets provider.is_busy = False (re-enables dispatch availability).
-    3. Evaluates master booking completion (if all legs are finished).
-    4. Broadcasts completion over WebSocket & sends FCM push notification.
+    2. Releases held escrow balance into the provider's wallet available balance.
+    3. Resets provider.is_busy = False (re-enables dispatch availability).
+    4. Evaluates master booking completion (if all legs are finished).
+    5. Broadcasts completion over WebSocket & sends FCM push notification.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -930,40 +948,50 @@ class CompleteTripLegView(APIView):
 
         now = timezone.now()
 
-        # 4. Update Leg State
-        leg.status = TripLeg.Status.COMPLETED
-        leg.is_completed = True
-        leg.completed_at = now
-        leg.save(update_fields=["status", "is_completed", "completed_at"])
+        # Wrap state changes and financial payout transfer in an atomic transaction
+        with transaction.atomic():
+            # 4. Update Leg State
+            leg.status = TripLeg.Status.COMPLETED
+            leg.is_completed = True
+            leg.completed_at = now
+            leg.save(update_fields=["status", "is_completed", "completed_at"])
 
-        # 5. Reset Provider Operational Busy Flag
-        current_provider.is_busy = False
-        current_provider.save(update_fields=["is_busy"])
+            # 5. Trigger Escrow Release to Provider Wallet
+            escrow_released = release_leg_escrow(leg)
+            if not escrow_released:
+                logger.warning(f"[ZURU ESCROW] Escrow release was skipped or failed for completed leg {leg.id}")
 
-        # 6. Evaluate Master Booking Completion State
-        booking = leg.booking
-        all_legs_completed = not booking.legs.filter(is_completed=False).exists()
-        if all_legs_completed:
-            booking.status = Booking.Status.COMPLETED
-            booking.save(update_fields=["status"])
+            # 6. Reset Provider Operational Busy Flag
+            current_provider.is_busy = False
+            current_provider.save(update_fields=["is_busy"])
 
-        # 7. Broadcast completion via WebSocket Channels
+            # 7. Evaluate Master Booking Completion State
+            booking = leg.booking
+            all_legs_completed = not booking.legs.filter(is_completed=False).exists()
+            if all_legs_completed:
+                booking.status = Booking.Status.COMPLETED
+                booking.save(update_fields=["status"])
+
+        # 8. Broadcast completion via WebSocket Channels
         channel_layer = get_channel_layer()
         ride_group_name = f"ride_{leg.id}"
 
-        async_to_sync(channel_layer.group_send)(
-            ride_group_name,
-            {
-                "type": "leg_status_update",
-                "leg_id": str(leg.id),
-                "status": leg.status,
-                "pillar": leg.pillar,
-                "booking_status": booking.status,
-                "message": f"Your {leg.get_pillar_display()} leg has been completed."
-            }
-        )
+        try:
+            async_to_sync(channel_layer.group_send)(
+                ride_group_name,
+                {
+                    "type": "leg_status_update",
+                    "leg_id": str(leg.id),
+                    "status": leg.status,
+                    "pillar": leg.pillar,
+                    "booking_status": booking.status,
+                    "message": f"Your {leg.get_pillar_display()} leg has been completed."
+                }
+            )
+        except Exception as e:
+            logger.error(f"Failed to broadcast WebSocket status update for leg {leg.id}: {e}")
 
-        # 8. Dispatch FCM Push Notification to Customer
+        # 9. Dispatch FCM Push Notification to Customer
         try:
             driver_name = current_provider.business_name or f"{request.user.first_name} {request.user.last_name}".strip()
             title = "Trip Completed! 🎉"
