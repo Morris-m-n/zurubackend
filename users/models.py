@@ -261,6 +261,9 @@ class KYCDocument(models.Model):
         return f"{self.get_document_type_display()} - {self.kyc.provider.business_name}"
         
 
+# ------------------------------------------------------------------
+# Models
+# ------------------------------------------------------------------
 class PayoutType(models.TextChoices):
     MPESA_PHONE = 'MPESA_PHONE', 'M-Pesa Registered Number'
     MPESA_TILL = 'MPESA_TILL', 'M-Pesa Buy Goods Till'
@@ -282,7 +285,11 @@ class ProviderPayoutMethod(models.Model):
     
     bank_name = models.CharField(max_length=100, blank=True, null=True)
     bank_branch = models.CharField(max_length=100, blank=True, null=True)
+    bank_code = models.CharField(max_length=50, blank=True, null=True, help_text="Paystack bank code or 'MPESA'")
     account_number = models.CharField(max_length=50, blank=True, null=True)
+    
+    # Paystack Transfer Recipient Code (e.g. RCP_1a2b3c4d5e)
+    paystack_recipient_code = models.CharField(max_length=100, blank=True, null=True, unique=True)
     
     is_primary = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

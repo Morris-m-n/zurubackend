@@ -226,14 +226,26 @@ class CompleteOnboardingView(APIView):
             "is_profile_complete": True
         }, status=status.HTTP_200_OK)
 
+import logging
+import requests
+from django.conf import settings
+from django.db import transaction
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+logger = logging.getLogger(__name__)
+
+
+# ------------------------------------------------------------------
+# API View with Frontend Request Monitoring
+# ------------------------------------------------------------------
 class ProviderProfileSetupView(APIView):
     authentication_classes = [FirebaseAuthentication]
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        """Fetch current user's provider profile and KYC verification status."""
         try:
-            # FIX: Access via request.user.profile (matching related_name='profile')
             profile = request.user.profile.provider_profile
             serializer = ProviderProfileSerializer(profile)
             return Response(serializer.data, status=status.HTTP_200_OK)
@@ -245,10 +257,14 @@ class ProviderProfileSetupView(APIView):
 
     @transaction.atomic
     def post(self, request):
-        """
-        Create or update Provider Profile, KYC info, Payouts, and Document URLs atomically.
-        """
-        user_profile, _ = UserProfile.objects.get_or_create(
+        data = request.data
+        
+        print("\n==================== [FRONTEND POST REQUEST] ====================")
+        print(f"Authenticated User: {request.user.username} (Email: {request.user.email})")
+        print(f"Received JSON Payload:\n{json.dumps(data, indent=2, default=str)}")
+        print("=================================================================\n")
+
+        user_profile, created = UserProfile.objects.get_or_create(
             user=request.user,
             defaults={'firebase_uid': request.user.username, 'is_provider': True}
         )
@@ -256,9 +272,6 @@ class ProviderProfileSetupView(APIView):
             user_profile.is_provider = True
             user_profile.save(update_fields=['is_provider'])
 
-        data = request.data
-
-        # Fetch existing provider profile if it exists (for fallback values during partial updates)
         existing_provider = ProviderProfile.objects.filter(user_profile=user_profile).first()
 
         # 1. ProviderProfile
@@ -279,6 +292,7 @@ class ProviderProfileSetupView(APIView):
                 'country': data.get('country', getattr(existing_provider, 'country', 'Kenya')),
             }
         )
+        print(f"[STEP 1] Saved ProviderProfile (ID: {provider.id})")
 
         # 2. KYC Record
         kyc, _ = ProviderKYC.objects.update_or_create(
@@ -290,9 +304,12 @@ class ProviderProfileSetupView(APIView):
                 'business_registration_number': data.get('business_registration_number', ''),
             }
         )
+        print(f"[STEP 2] Saved ProviderKYC (ID: {kyc.id})")
 
         # 3. KYC Documents
-        for doc in data.get('documents', []):
+        docs_list = data.get('documents', [])
+        print(f"[STEP 3] Processing {len(docs_list)} KYC Documents...")
+        for doc in docs_list:
             if doc.get('document_type') and doc.get('file_url'):
                 KYCDocument.objects.update_or_create(
                     kyc=kyc,
@@ -300,38 +317,209 @@ class ProviderProfileSetupView(APIView):
                     defaults={'file_url': doc['file_url']}
                 )
 
-        # 4. Payout Method
-        # FIX: Safer lookup targeting the provider directly instead of filter-matching on is_primary
-        payout_data = data.get('payout_method')
+        # 4. Payout Method & Paystack Recipient Generation
+        payout_data = data.get('payout_details') or data.get('payout_method')
+        
+        print("\n-------------------- [STEP 4: PAYOUT PROCESSING] --------------------")
+        print(f"Extracted Payout Block: {payout_data}")
+
         if payout_data:
             payout_instance = ProviderPayoutMethod.objects.filter(provider=provider).first()
+
+            raw_payout_type = payout_data.get('payout_type', 'MPESA_PHONE')
+            account_name = payout_data.get('account_name', '')
+            phone_or_till = payout_data.get('phone_or_till_number')
+            account_num = payout_data.get('account_number')
+            bank_code = payout_data.get('bank_code')
+
+            # Map payout details for Paystack API payload based on type
+            if raw_payout_type in ['MPESA_PHONE', 'MPESA_TILL', 'MPESA_PAYBILL']:
+                paystack_type = 'mobile_money'
+                paystack_account_number = phone_or_till
+                paystack_bank_code = bank_code or 'MPESA'
+            else:
+                paystack_type = 'nuban'
+                paystack_account_number = account_num
+                paystack_bank_code = bank_code
+
+            print(f"Raw Payout Type: {raw_payout_type}")
+            print(f"Mapped Paystack Type: {paystack_type}")
+            print(f"Account Name: {account_name}")
+            print(f"Paystack Account Number: {paystack_account_number}")
+            print(f"Paystack Bank Code: {paystack_bank_code}")
+
+            # Check existing recipient code & evaluate diffs
+            recipient_code = getattr(payout_instance, 'paystack_recipient_code', None)
+            
+            details_changed = (
+                not payout_instance or
+                payout_instance.account_number != account_num or
+                payout_instance.phone_or_till_number != phone_or_till or
+                payout_instance.bank_code != paystack_bank_code
+            )
+
+            print(f"Existing Recipient Code in DB: {recipient_code}")
+            print(f"Details Changed / Needs New Code: {details_changed}")
+
+            if not recipient_code or details_changed:
+                print("Triggering Paystack recipient code API call...")
+                try:
+                    recipient_code = create_paystack_recipient(
+                        account_name=account_name,
+                        account_number=paystack_account_number,
+                        bank_code=paystack_bank_code,
+                        payout_type=paystack_type,
+                        currency="KES"
+                    )
+                except ValueError as err:
+                    print(f"REJECTED: Paystack creation failed -> {str(err)}")
+                    return Response(
+                        {"detail": f"Payout setup failed: {str(err)}"},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+
             payout_defaults = {
                 'is_primary': True,
-                'payout_type': payout_data.get('payout_type', 'MPESA_PHONE'),
-                'account_name': payout_data.get('account_name', ''),
-                'phone_or_till_number': payout_data.get('phone_or_till_number'),
+                'payout_type': raw_payout_type,
+                'account_name': account_name,
+                'phone_or_till_number': phone_or_till,
                 'paybill_account_number': payout_data.get('paybill_account_number'),
                 'bank_name': payout_data.get('bank_name'),
                 'bank_branch': payout_data.get('bank_branch'),
-                'account_number': payout_data.get('account_number'),
+                'bank_code': paystack_bank_code,
+                'account_number': account_num,
+                'paystack_recipient_code': recipient_code,
             }
+
             if payout_instance:
                 for key, value in payout_defaults.items():
                     setattr(payout_instance, key, value)
                 payout_instance.save()
+                print(f"UPDATED ProviderPayoutMethod ID: {payout_instance.id} with recipient code '{recipient_code}'")
             else:
-                ProviderPayoutMethod.objects.create(provider=provider, **payout_defaults)
+                created_payout = ProviderPayoutMethod.objects.create(provider=provider, **payout_defaults)
+                print(f"CREATED ProviderPayoutMethod ID: {created_payout.id} with recipient code '{recipient_code}'")
+        else:
+            print("WARNING: Neither 'payout_details' nor 'payout_method' was present in the incoming payload!")
+        print("---------------------------------------------------------------------\n")
 
         # 5. Review State Transition
         if data.get('submit_for_review', False):
             provider.status = ProviderStatus.PENDING_REVIEW
             provider.save(update_fields=['status'])
+            print(f"[STEP 5] Provider status transitioned to {ProviderStatus.PENDING_REVIEW}")
 
         serializer = ProviderProfileSerializer(provider)
+        print("SUCCESS: Responding to frontend with updated profile details.\n")
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+# class ProviderProfileSetupView(APIView):
+#     authentication_classes = [FirebaseAuthentication]
+#     permission_classes = [permissions.IsAuthenticated]
+
+#     def get(self, request):
+#         """Fetch current user's provider profile and KYC verification status."""
+#         try:
+#             # FIX: Access via request.user.profile (matching related_name='profile')
+#             profile = request.user.profile.provider_profile
+#             serializer = ProviderProfileSerializer(profile)
+#             return Response(serializer.data, status=status.HTTP_200_OK)
+#         except (UserProfile.DoesNotExist, ProviderProfile.DoesNotExist):
+#             return Response(
+#                 {"detail": "No provider profile found for this account."}, 
+#                 status=status.HTTP_404_NOT_FOUND
+#             )
+
+#     @transaction.atomic
+#     def post(self, request):
+#         """
+#         Create or update Provider Profile, KYC info, Payouts, and Document URLs atomically.
+#         """
+#         user_profile, _ = UserProfile.objects.get_or_create(
+#             user=request.user,
+#             defaults={'firebase_uid': request.user.username, 'is_provider': True}
+#         )
+#         if not user_profile.is_provider:
+#             user_profile.is_provider = True
+#             user_profile.save(update_fields=['is_provider'])
+
+#         data = request.data
+
+#         # Fetch existing provider profile if it exists (for fallback values during partial updates)
+#         existing_provider = ProviderProfile.objects.filter(user_profile=user_profile).first()
+
+#         # 1. ProviderProfile
+#         provider, _ = ProviderProfile.objects.update_or_create(
+#             user_profile=user_profile,
+#             defaults={
+#                 'business_name': data.get('business_name') or getattr(existing_provider, 'business_name', ''),
+#                 'tagline': data.get('tagline', getattr(existing_provider, 'tagline', '')),
+#                 'bio': data.get('bio', getattr(existing_provider, 'bio', '')),
+#                 'category': data.get('category', getattr(existing_provider, 'category', 'TOUR_GUIDE')),
+#                 'logo_url': data.get('logo_url', getattr(existing_provider, 'logo_url', None)),
+#                 'cover_image_url': data.get('cover_image_url', getattr(existing_provider, 'cover_image_url', None)),
+#                 'official_email': data.get('official_email', request.user.email or ''),
+#                 'support_phone': data.get('support_phone', user_profile.phone_number or ''),
+#                 'website_url': data.get('website_url', getattr(existing_provider, 'website_url', None)),
+#                 'physical_address': data.get('physical_address', getattr(existing_provider, 'physical_address', '')),
+#                 'city_county': data.get('city_county', getattr(existing_provider, 'city_county', '')),
+#                 'country': data.get('country', getattr(existing_provider, 'country', 'Kenya')),
+#             }
+#         )
+
+#         # 2. KYC Record
+#         kyc, _ = ProviderKYC.objects.update_or_create(
+#             provider=provider,
+#             defaults={
+#                 'business_type': data.get('business_type', 'INDIVIDUAL'),
+#                 'id_or_passport_number': data.get('id_or_passport_number', ''),
+#                 'kra_pin': data.get('kra_pin', ''),
+#                 'business_registration_number': data.get('business_registration_number', ''),
+#             }
+#         )
+
+#         # 3. KYC Documents
+#         for doc in data.get('documents', []):
+#             if doc.get('document_type') and doc.get('file_url'):
+#                 KYCDocument.objects.update_or_create(
+#                     kyc=kyc,
+#                     document_type=doc['document_type'],
+#                     defaults={'file_url': doc['file_url']}
+#                 )
+
+#         # 4. Payout Method
+#         # FIX: Safer lookup targeting the provider directly instead of filter-matching on is_primary
+#         payout_data = data.get('payout_method')
+#         if payout_data:
+#             payout_instance = ProviderPayoutMethod.objects.filter(provider=provider).first()
+#             payout_defaults = {
+#                 'is_primary': True,
+#                 'payout_type': payout_data.get('payout_type', 'MPESA_PHONE'),
+#                 'account_name': payout_data.get('account_name', ''),
+#                 'phone_or_till_number': payout_data.get('phone_or_till_number'),
+#                 'paybill_account_number': payout_data.get('paybill_account_number'),
+#                 'bank_name': payout_data.get('bank_name'),
+#                 'bank_branch': payout_data.get('bank_branch'),
+#                 'account_number': payout_data.get('account_number'),
+#             }
+#             if payout_instance:
+#                 for key, value in payout_defaults.items():
+#                     setattr(payout_instance, key, value)
+#                 payout_instance.save()
+#             else:
+#                 ProviderPayoutMethod.objects.create(provider=provider, **payout_defaults)
+
+#         # 5. Review State Transition
+#         if data.get('submit_for_review', False):
+#             provider.status = ProviderStatus.PENDING_REVIEW
+#             provider.save(update_fields=['status'])
+
+#         serializer = ProviderProfileSerializer(provider)
+#         return Response(serializer.data, status=status.HTTP_200_OK)
 
 import os
 import uuid
+import json
 import logging
 
 from django.db import transaction
@@ -342,7 +530,15 @@ from rest_framework import status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
-from .serializers import (ProviderKYCDetailSerializer,)
+from .models import (
+    ProviderProfile,
+    ProviderStatus,
+    ProviderKYC,
+    KYCDocument,
+    ProviderPayoutMethod,
+)
+from .serializers import ProviderKYCDetailSerializer
+
 logger = logging.getLogger(__name__)
 
 
@@ -372,9 +568,7 @@ class SubmitKYCView(APIView):
         return provider_profile, None
 
     def get(self, request, *args, **kwargs):
-        provider_profile, error_response = self._get_provider_profile(
-            request.user
-        )
+        provider_profile, error_response = self._get_provider_profile(request.user)
         if error_response:
             return error_response
 
@@ -399,12 +593,17 @@ class SubmitKYCView(APIView):
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def post(self, request, *args, **kwargs):
-        provider_profile, error_response = self._get_provider_profile(
-            request.user
-        )
+        provider_profile, error_response = self._get_provider_profile(request.user)
         if error_response:
             return error_response
+
+        data = request.data
+        print("\n==================== [SUBMIT KYC POST REQUEST] ====================")
+        print(f"Authenticated User: {request.user.username} ({request.user.email})")
+        print(f"Received JSON Payload:\n{json.dumps(data, indent=2, default=str)}")
+        print("===================================================================\n")
 
         kyc_instance = getattr(
             provider_profile,
@@ -412,9 +611,10 @@ class SubmitKYCView(APIView):
             ProviderKYC.objects.filter(provider=provider_profile).first(),
         )
 
+        # 1. Validate & Save ProviderKYC instance
         serializer = ProviderKYCDetailSerializer(
             kyc_instance,
-            data=request.data,
+            data=data,
             partial=True,
             context={"request": request},
         )
@@ -423,36 +623,123 @@ class SubmitKYCView(APIView):
             has_changes = False
 
             if not kyc_instance:
-                # First submission ever
                 has_changes = True
             else:
-                # Check for actual data differences
                 for field, new_val in serializer.validated_data.items():
                     current_val = getattr(kyc_instance, field, None)
                     if current_val != new_val:
                         has_changes = True
                         break
 
-            instance = serializer.save(provider=provider_profile)
+            kyc = serializer.save(provider=provider_profile)
+            print(f"[STEP 1] Saved ProviderKYC (ID: {kyc.id})")
 
-            # Move to PENDING_REVIEW ONLY if actual data changed or coming from UNVERIFIED
+            # 2. Process KYC Document URLs from request payload
+            doc_urls = {
+                'NATIONAL_ID_FRONT': data.get('id_front_url'),
+                'NATIONAL_ID_BACK': data.get('id_back_url'),
+                'KRA_PIN_CERT': data.get('kra_pin_cert_url'),
+                'BUSINESS_PERMIT': data.get('business_permit_url'),
+                'CERTIFICATE_OF_INCORPORATION': data.get('certificate_of_incorporation_url'),
+            }
+
+            for doc_type, url in doc_urls.items():
+                if url:
+                    KYCDocument.objects.update_or_create(
+                        kyc=kyc,
+                        document_type=doc_type,
+                        defaults={'file_url': url}
+                    )
+            print("[STEP 2] Processed Document URLs")
+
+            # 3. Process Payout Details & Generate Paystack Recipient Code
+            payout_data = data.get('payout_details') or data.get('payout_method')
+            print(f"\n-------------------- [STEP 3: PAYOUT PROCESSING] --------------------")
+            print(f"Extracted Payout Data: {payout_data}")
+
+            if payout_data:
+                payout_instance = ProviderPayoutMethod.objects.filter(provider=provider_profile).first()
+
+                raw_payout_type = payout_data.get('payout_type', 'MPESA_PHONE')
+                account_name = payout_data.get('account_name', '')
+                phone_or_till = payout_data.get('phone_or_till_number')
+                account_num = payout_data.get('account_number')
+                bank_code = payout_data.get('bank_code')
+
+                if raw_payout_type in ['MPESA_PHONE', 'MPESA_TILL', 'MPESA_PAYBILL']:
+                    paystack_type = 'mobile_money'
+                    paystack_account_number = phone_or_till
+                    paystack_bank_code = bank_code or 'MPESA'
+                else:
+                    paystack_type = 'nuban'
+                    paystack_account_number = account_num
+                    paystack_bank_code = bank_code
+
+                print(f"Mapped Paystack Type: {paystack_type} | Bank Code: {paystack_bank_code}")
+
+                recipient_code = getattr(payout_instance, 'paystack_recipient_code', None)
+                details_changed = (
+                    not payout_instance or
+                    payout_instance.account_number != account_num or
+                    payout_instance.phone_or_till_number != phone_or_till or
+                    payout_instance.bank_code != paystack_bank_code
+                )
+
+                if not recipient_code or details_changed:
+                    print("Triggering Paystack transfer recipient creation...")
+                    try:
+                        from wallets.paystack_utils import create_paystack_recipient  # Adjust import path if needed
+                        recipient_code = create_paystack_recipient(
+                            account_name=account_name,
+                            account_number=paystack_account_number,
+                            bank_code=paystack_bank_code,
+                            payout_type=paystack_type,
+                            currency="KES"
+                        )
+                        print(f"Successfully generated recipient code: {recipient_code}")
+                    except ValueError as err:
+                        print(f"Paystack creation failed: {str(err)}")
+                        return Response(
+                            {"detail": f"Payout registration failed: {str(err)}"},
+                            status=status.HTTP_400_BAD_REQUEST
+                        )
+
+                payout_defaults = {
+                    'is_primary': True,
+                    'payout_type': raw_payout_type,
+                    'account_name': account_name,
+                    'phone_or_till_number': phone_or_till,
+                    'paybill_account_number': payout_data.get('paybill_account_number'),
+                    'bank_name': payout_data.get('bank_name'),
+                    'bank_branch': payout_data.get('bank_branch'),
+                    'bank_code': paystack_bank_code,
+                    'account_number': account_num,
+                    'paystack_recipient_code': recipient_code,
+                }
+
+                if payout_instance:
+                    for key, value in payout_defaults.items():
+                        setattr(payout_instance, key, value)
+                    payout_instance.save()
+                    print(f"UPDATED ProviderPayoutMethod ID: {payout_instance.id}")
+                else:
+                    created_payout = ProviderPayoutMethod.objects.create(provider=provider_profile, **payout_defaults)
+                    print(f"CREATED ProviderPayoutMethod ID: {created_payout.id}")
+            else:
+                print("WARNING: No payout_details found in request body!")
+            print("---------------------------------------------------------------------\n")
+
+            # 4. Move Provider to PENDING_REVIEW if status changed
             if has_changes or provider_profile.status == ProviderStatus.UNVERIFIED:
                 if provider_profile.status != ProviderStatus.PENDING_REVIEW:
                     provider_profile.status = ProviderStatus.PENDING_REVIEW
                     provider_profile.save(update_fields=["status"])
-            
-            # Note: If no data changed and status was REJECTED, it naturally remains REJECTED
 
             response_data = serializer.data
-            if not has_changes and provider_profile.status == ProviderStatus.REJECTED:
-                response_data["warning"] = (
-                    "No changes were detected in your submission. "
-                    "Your status remains Rejected until you update the required details."
-                )
-
             return Response(response_data, status=status.HTTP_200_OK)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
 
 class KYCDocumentUploadView(APIView):
     authentication_classes = [FirebaseAuthentication]

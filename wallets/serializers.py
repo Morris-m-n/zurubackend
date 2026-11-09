@@ -51,3 +51,62 @@ class ProviderWalletDashboardSerializer(serializers.ModelSerializer):
         # Prefetch booking details via booking_leg to keep DB queries optimal
         transactions = obj.transactions.select_related('booking_leg__booking').all()[:50]
         return WalletTransactionSerializer(transactions, many=True).data
+
+
+
+from rest_framework import serializers
+
+
+class PaystackBankSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    code = serializers.CharField()
+    slug = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+
+
+from decimal import Decimal
+from rest_framework import serializers
+from users.models import ProviderPayoutMethod
+from .models import ProviderWithdrawalRequest
+
+class RequestWithdrawalSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("100.00"),
+        help_text="Amount in KES to withdraw (Minimum KES 100.00)"
+    )
+
+
+class ProviderWithdrawalResponseSerializer(serializers.ModelSerializer):
+    payout_method_type = serializers.CharField(
+        source='payout_method.get_payout_type_display', 
+        read_only=True
+    )
+    recipient_name = serializers.CharField(
+        source='payout_method.account_name', 
+        read_only=True
+    )
+    # FIX: Use SerializerMethodField instead of SerializerMethodNestedField
+    destination_number = serializers.SerializerMethodField(read_only=True)
+
+    class Meta:
+        model = ProviderWithdrawalRequest
+        fields = [
+            'id',
+            'amount',
+            'transfer_reference',
+            'paystack_transfer_code',
+            'status',
+            'failure_reason',
+            'payout_method_type',
+            'recipient_name',
+            'destination_number',
+            'created_at',
+        ]
+
+    def get_destination_number(self, obj):
+        if not obj.payout_method:
+            return None
+        return obj.payout_method.phone_or_till_number or obj.payout_method.account_number

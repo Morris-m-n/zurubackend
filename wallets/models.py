@@ -2,7 +2,7 @@ import uuid
 from decimal import Decimal
 from django.db import models
 from django.conf import settings
-
+from users.models import ProviderPayoutMethod
 
 class ProviderWallet(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -64,3 +64,38 @@ class WalletTransaction(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+
+
+
+import uuid
+from django.db import models
+
+class PayoutTransactionStatus(models.TextChoices):
+    PENDING = 'PENDING', 'Pending Processing'
+    SUCCESS = 'SUCCESS', 'Transfer Successful'
+    FAILED = 'FAILED', 'Transfer Failed'
+    REVERSED = 'REVERSED', 'Transfer Reversed'
+
+
+class ProviderWithdrawalRequest(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    wallet = models.ForeignKey('ProviderWallet', on_delete=models.CASCADE, related_name='withdrawals')
+    payout_method = models.ForeignKey(ProviderPayoutMethod, on_delete=models.SET_NULL, null=True)
+
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    transfer_reference = models.CharField(max_length=100, unique=True)
+    paystack_transfer_code = models.CharField(max_length=100, blank=True, null=True)
+    
+    status = models.CharField(
+        max_length=20, 
+        choices=PayoutTransactionStatus.choices, 
+        default=PayoutTransactionStatus.PENDING
+    )
+    failure_reason = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Withdrawal {self.amount} KES - {self.status} ({self.wallet.provider.business_name})"

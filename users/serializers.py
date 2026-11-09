@@ -211,20 +211,16 @@ from .models import ProviderProfile, ProviderStatus, ServiceCategory
 
 class ProviderProfileSerializer(serializers.ModelSerializer):
     kyc_data = ProviderKYCSerializer(source='providerkyc', read_only=True)
-    payout_methods = ProviderPayoutMethodSerializer(
-        many=True, 
-        read_only=True
-    )
     
-    # Human-readable choice representations expected by Kotlin DTO
-    status_display = serializers.CharField(
-        source='get_status_display', 
-        read_only=True
-    )
-    category_display = serializers.CharField(
-        source='get_category_display', 
-        read_only=True
-    )
+    # Expose all payout methods as a list
+    payout_methods = ProviderPayoutMethodSerializer(many=True, read_only=True)
+
+    # FIX: Use standard DRF SerializerMethodField
+    payout_details = serializers.SerializerMethodField(read_only=True)
+
+    # Human-readable choice representations
+    status_display = serializers.CharField(source='get_status_display', read_only=True)
+    category_display = serializers.CharField(source='get_category_display', read_only=True)
 
     class Meta:
         model = ProviderProfile
@@ -251,6 +247,7 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             'is_busy',
             'kyc_data',
             'payout_methods',
+            'payout_details',
             'created_at',
             'updated_at',
         ]
@@ -266,11 +263,17 @@ class ProviderProfileSerializer(serializers.ModelSerializer):
             'updated_at'
         ]
 
+    def get_payout_details(self, obj):
+        """Returns the primary payout method object formatted for payout_details key."""
+        primary_payout = obj.payout_methods.filter(is_primary=True).first()
+        if not primary_payout:
+            primary_payout = obj.payout_methods.first()
+            
+        if primary_payout:
+            return ProviderPayoutMethodSerializer(primary_payout).data
+        return None
+
     def validate_is_online(self, value):
-        """
-        Validation Guardrail: Prevent drivers from toggling online 
-        if their account is not in the ACTIVE status.
-        """
         if value is True and self.instance:
             if self.instance.status != ProviderStatus.ACTIVE:
                 raise serializers.ValidationError(

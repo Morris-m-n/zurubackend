@@ -288,12 +288,40 @@ from .models import Booking
 from wallets.models import ProviderWallet, WalletTransaction
 
 
+import json
+import hmac
+import hashlib
+import logging
+from decimal import Decimal
+
+from django.conf import settings
+from django.db import transaction
+from django.http import HttpResponse, HttpResponseForbidden, HttpResponseBadRequest
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
+
+from rest_framework import permissions
+from rest_framework.views import APIView
+
+from .models import Booking
+from wallets.models import (
+    ProviderWallet, 
+    WalletTransaction, 
+    ProviderWithdrawalRequest, 
+    PayoutTransactionStatus
+)
+
+logger = logging.getLogger(__name__)
+
+
 @method_decorator(csrf_exempt, name='dispatch')
 class PaystackWebhookView(APIView):
     """
-    Asynchronous Webhook Receiver for Paystack Payment Event Callbacks.
-    Security is strictly enforced via HMAC-SHA512 header verification.
-    Automatically credits provider pending balances upon successful payment.
+    Unified Asynchronous Webhook Receiver for Paystack Events.
+    - Handles 'charge.success' -> Credits provider pending escrow.
+    - Handles 'transfer.success', 'transfer.failed', 'transfer.reversed' -> Manages payouts and refunds.
+    Security enforced via HMAC-SHA512 header verification.
     """
     permission_classes = [permissions.AllowAny]
     authentication_classes = []
@@ -322,16 +350,19 @@ class PaystackWebhookView(APIView):
             return HttpResponseBadRequest("Invalid JSON body")
 
         event_type = payload.get('event')
+        data = payload.get('data', {})
         print(f"[ZURU WEBHOOK] Received event: {event_type}")
 
+        # ====================================================================
+        # 1. INBOUND CUSTOMER PAYMENTS (charge.success)
+        # ====================================================================
         if event_type == 'charge.success':
-            data = payload.get('data', {})
             reference = data.get('reference')
             paid_status = data.get('status')
             amount_paid_subunit = data.get('amount')
             currency = data.get('currency')
 
-            print(f"[ZURU WEBHOOK] ref={reference} status={paid_status} amount={amount_paid_subunit} currency={currency}")
+            print(f"[ZURU WEBHOOK] Charge ref={reference} status={paid_status} amount={amount_paid_subunit} currency={currency}")
 
             if paid_status == 'success' and reference:
                 with transaction.atomic():
@@ -367,19 +398,18 @@ class PaystackWebhookView(APIView):
                             booking.save(update_fields=['status', 'updated_at'])
                             return HttpResponse(status=200)
 
-                        # 1. Update Booking Status to Escrow
+                        # Update Booking Status to Escrow
                         booking.status = Booking.Status.HELD_IN_ESCROW
                         booking.paid_at = timezone.now()
                         booking.save(update_fields=['status', 'paid_at', 'updated_at'])
 
-                        # 2. Process Multi-Pillar Provider Escrow Balances
+                        # Process Multi-Pillar Provider Escrow Balances
                         for leg in booking.legs.select_related('provider').all():
                             provider = leg.provider
                             if not provider:
                                 print(f"[ZURU WARNING] Leg {leg.id} on booking {reference} has no assigned provider.")
                                 continue
 
-                            # Get or create the provider's wallet with row locking
                             wallet, _ = ProviderWallet.objects.select_for_update().get_or_create(
                                 provider=provider,
                                 defaults={'currency': booking.currency}
@@ -412,6 +442,40 @@ class PaystackWebhookView(APIView):
 
                     except Booking.DoesNotExist:
                         print(f"[ZURU ERROR] Webhook processing error: Booking reference {reference} not found in DB.")
+
+        # ====================================================================
+        # 2. OUTBOUND PROVIDER PAYOUT TRANSFERS
+        # ====================================================================
+        elif event_type in ['transfer.success', 'transfer.failed', 'transfer.reversed']:
+            reference = data.get('reference')
+            print(f"[ZURU PAYOUT WEBHOOK] Event: {event_type} | Ref: {reference}")
+
+            if reference:
+                withdrawal = ProviderWithdrawalRequest.objects.filter(transfer_reference=reference).first()
+                if not withdrawal:
+                    print(f"[ZURU PAYOUT WARNING] No withdrawal request found for reference: {reference}")
+                    return HttpResponse(status=200)
+
+                with transaction.atomic():
+                    if event_type == 'transfer.success':
+                        if withdrawal.status != PayoutTransactionStatus.SUCCESS:
+                            withdrawal.status = PayoutTransactionStatus.SUCCESS
+                            withdrawal.save(update_fields=['status', 'updated_at'])
+                            print(f"[ZURU PAYOUT SUCCESS] Withdrawal {reference} confirmed SUCCESS by Paystack.")
+
+                    elif event_type in ['transfer.failed', 'transfer.reversed']:
+                        if withdrawal.status != PayoutTransactionStatus.FAILED:
+                            failure_reason = data.get('reason') or f"Paystack transfer marked as {event_type}"
+                            withdrawal.status = PayoutTransactionStatus.FAILED
+                            withdrawal.failure_reason = failure_reason
+                            withdrawal.save(update_fields=['status', 'failure_reason', 'updated_at'])
+
+                            # Refund deducted amount back to available_balance atomically
+                            wallet = ProviderWallet.objects.select_for_update().get(id=withdrawal.wallet.id)
+                            wallet.available_balance += withdrawal.amount
+                            wallet.save(update_fields=['available_balance', 'updated_at'])
+                            
+                            print(f"[ZURU PAYOUT REFUND] Withdrawal {reference} {event_type}. Refunded {withdrawal.amount} to wallet ID {wallet.id}.")
 
         return HttpResponse(status=200)
         
