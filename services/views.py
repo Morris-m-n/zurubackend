@@ -727,7 +727,7 @@ class PublicServiceDetailView(APIView):
 
 
 
-# services/views.py
+import json
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
@@ -748,7 +748,6 @@ class ExploreFeedView(APIView):
 
     def _apply_common_filters(self, queryset, city, search_query):
         """Applies basic search and location filters to any service queryset."""
-        # Standard filter: ONLY approved public listings
         queryset = queryset.filter(status=ServiceStatus.APPROVED)
 
         if city:
@@ -769,13 +768,15 @@ class ExploreFeedView(APIView):
         service_type = request.query_params.get("type") # STAY, RIDE, GO, or None (ALL)
         limit = int(request.query_params.get("limit", 10))
 
+        print("\n================ [GET EXPLORE FEED REQUEST] ================")
+        print(f"🔍 Filters -> City: {city} | Type: {service_type} | Query: {search_query} | Limit: {limit}")
+
         response_data = {}
 
         # 1. Fetch Stay Services
         if not service_type or service_type.upper() == "STAY":
             stays = StayService.objects.select_related("organization")
             stays = self._apply_common_filters(stays, city, search_query)
-            # Standard ordering for now (can be replaced by recommendation scoring)
             stays = stays.order_by("-is_featured", "-created_at")[:limit]
             response_data["stays"] = StayExploreCardSerializer(stays, many=True, context={'request': request}).data
 
@@ -792,5 +793,28 @@ class ExploreFeedView(APIView):
             gos = self._apply_common_filters(gos, city, search_query)
             gos = gos.order_by("-is_featured", "-created_at")[:limit]
             response_data["experiences"] = GoExploreCardSerializer(gos, many=True, context={'request': request}).data
+
+        # ── Diagnostic Print Inspection ─────────────────────────────
+        print("\n📊 EXPLORE FEED RESPONSE PAYLOAD SUMMARY:")
+        for key, services in response_data.items():
+            print(f"\n📁 Category [{key.upper()}]: {len(services)} items returned.")
+            for index, service in enumerate(services, 1):
+                title = service.get("title")
+                service_id = service.get("id")
+                media_list = service.get("media")
+                
+                print(f"  {index}. [ID: {service_id}] '{title}'")
+                if media_list is None:
+                    print("     ⚠️ 'media' key is NULL in serialized JSON!")
+                elif len(media_list) == 0:
+                    print("     ⚠️ 'media' array is EMPTY ([])!")
+                else:
+                    print(f"     🖼️ media_count={len(media_list)}:")
+                    for m in media_list:
+                        file_path = m.get("file")
+                        is_cover = m.get("is_cover")
+                        print(f"        -> is_cover={is_cover} | file='{file_path}'")
+
+        print("============================================================\n")
 
         return Response(response_data, status=status.HTTP_200_OK)

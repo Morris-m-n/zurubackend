@@ -249,14 +249,15 @@ class ServiceMediaSerializer(serializers.ModelSerializer):
 
 
 
-# services/serializers.py
-from rest_framework import serializers
-from .models import StayService, RideService, GoService
+from django.contrib.contenttypes.models import ContentType
+from .models import StayService, RideService, GoService, ServiceMedia
+
 
 class BaseExploreCardSerializer(serializers.ModelSerializer):
     """Common fields across all explore cards."""
     service_type = serializers.SerializerMethodField()
     provider_name = serializers.CharField(source="organization.business_name", read_only=True)
+    media = serializers.SerializerMethodField()
 
     def get_service_type(self, obj):
         if isinstance(obj, StayService):
@@ -267,6 +268,12 @@ class BaseExploreCardSerializer(serializers.ModelSerializer):
             return "GO"
         return "UNKNOWN"
 
+    def get_media(self, obj):
+        content_type = ContentType.objects.get_for_model(obj)
+        media_qs = ServiceMedia.objects.filter(
+            content_type=content_type, object_id=obj.id
+        ).order_by("-is_cover", "display_order", "-created_at")
+        return ServiceMediaSerializer(media_qs, many=True, context=self.context).data
 
 class StayExploreCardSerializer(BaseExploreCardSerializer):
     class Meta:
@@ -274,7 +281,8 @@ class StayExploreCardSerializer(BaseExploreCardSerializer):
         fields = [
             "id", "service_type", "title", "tagline", "city_county", "country",
             "base_price", "currency", "rate_unit", "is_featured", "category",
-            "accommodation_type", "max_guests", "bedrooms", "provider_name"
+            "accommodation_type", "max_guests", "bedrooms", "provider_name",
+            "media",
         ]
 
 
@@ -284,7 +292,8 @@ class RideExploreCardSerializer(BaseExploreCardSerializer):
         fields = [
             "id", "service_type", "title", "tagline", "city_county", "country",
             "base_price", "currency", "rate_unit", "is_featured", "category",
-            "vehicle_type", "transmission", "passenger_capacity", "provider_name"
+            "vehicle_type", "transmission", "passenger_capacity", "provider_name",
+            "media",
         ]
 
 
@@ -294,5 +303,6 @@ class GoExploreCardSerializer(BaseExploreCardSerializer):
         fields = [
             "id", "service_type", "title", "tagline", "city_county", "country",
             "base_price", "currency", "rate_unit", "is_featured", "category",
-            "duration_hours", "difficulty", "provider_name"
+            "duration_hours", "difficulty", "provider_name",
+            "media",
         ]
