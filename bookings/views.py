@@ -811,7 +811,8 @@ class StartTripLegView(APIView):
     POST /api/provider/legs/{leg_id}/start/
     Triggers transition from PENDING/ACCEPTED -> IN_PROGRESS.
     Updates provider operational flags (is_busy=True, is_online=True),
-    broadcasts live status across Channels & dispatches FCM push notification.
+    broadcasts live status across both the ride room (`ride_{leg_id}`) and the
+    customer's personal channel (`user_{customer_id}`), and dispatches an FCM push backup.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -826,19 +827,19 @@ class StartTripLegView(APIView):
         current_provider = user_profile.provider_profile
         leg = get_object_or_404(
             TripLeg.objects.select_related(
-                "provider", 
-                "provider__organization", 
-                "booking", 
-                "booking__customer"
-            ), 
-            id=leg_id
+                "provider",
+                "provider__organization",
+                "booking",
+                "booking__customer",
+            ),
+            id=leg_id,
         )
 
         # 1. Delegated Driver Guardrail check
         if leg.pillar == TripLeg.Pillar.RIDE and hasattr(leg, "ride_details") and leg.ride_details:
             service_instance = leg.service
             assigned_driver = getattr(service_instance, "assigned_driver", None)
-            
+
             if assigned_driver and assigned_driver.id != current_provider.id:
                 return Response(
                     {
@@ -867,29 +868,39 @@ class StartTripLegView(APIView):
         leg.save(update_fields=["status"])
 
         # 5. Update Provider Operational Flags
-        # Set is_busy=True (on active ride) and force is_online=True (broadcasting)
         current_provider.is_busy = True
         current_provider.is_online = True
         current_provider.save(update_fields=["is_busy", "is_online"])
 
-        # 6. Broadcast status update across Channels
+        # 6. Broadcast status update across Channels (both ride room and customer's personal channel)
         channel_layer = get_channel_layer()
         ride_group_name = f"ride_{leg.id}"
-        
-        async_to_sync(channel_layer.group_send)(
-            ride_group_name,
-            {
-                "type": "leg_status_update",
-                "leg_id": str(leg.id),
-                "status": leg.status,
-                "pillar": leg.pillar,
-                "message": f"{leg.pillar} leg has started. Live location streaming is now active."
-            }
-        )
+        customer_group_name = f"user_{leg.booking.customer_id}"
 
-        # 7. Dispatch FCM Push Notification to Customer
+        status_payload = {
+            "type": "leg_status_update",
+            "leg_id": str(leg.id),
+            "booking_id": str(leg.booking.id),
+            "booking_reference": leg.booking.reference_code,
+            "provider_id": str(current_provider.id),
+            "status": leg.status,
+            "pillar": leg.pillar,
+            "booking_status": leg.booking.status,
+            "message": f"{leg.pillar} leg has started. Live location streaming is now active.",
+        }
+
         try:
-            driver_name = current_provider.business_name or f"{request.user.first_name} {request.user.last_name}".strip()
+            async_to_sync(channel_layer.group_send)(ride_group_name, status_payload)
+            async_to_sync(channel_layer.group_send)(customer_group_name, status_payload)
+        except Exception as e:
+            logger.error(f"Failed to broadcast WebSocket start update for leg {leg.id}: {e}")
+
+        # 7. Dispatch FCM Push Notification to Customer (background / tray backup)
+        try:
+            driver_name = (
+                current_provider.business_name
+                or f"{request.user.first_name} {request.user.last_name}".strip()
+            )
             title = "Your Ride Has Started! 🚗"
             message = f"{driver_name} is on the way. Tap to track live location."
 
@@ -903,35 +914,21 @@ class StartTripLegView(APIView):
                     "leg_id": str(leg.id),
                     "pillar": leg.pillar,
                     "provider_id": str(current_provider.id),
-                    "click_action": "OPEN_RIDE_TRACKING"
-                }
+                    "click_action": "OPEN_RIDE_TRACKING",
+                },
             )
         except Exception as e:
             logger.error(f"Failed to dispatch FCM start ride notification for leg {leg.id}: {e}")
 
         return Response(
             {
-                "detail": f"{leg.get_pillar_display()} leg successfully started.", 
+                "detail": f"{leg.get_pillar_display()} leg successfully started.",
                 "leg_id": str(leg.id),
                 "status": leg.status,
-                "websocket_group": ride_group_name
+                "websocket_group": ride_group_name,
             },
             status=status.HTTP_200_OK,
         )
-
-
-import logging
-from django.shortcuts import get_object_or_404
-from django.utils import timezone
-from rest_framework import status, permissions
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from channels.layers import get_channel_layer
-from asgiref.sync import async_to_sync
-
-from .models import TripLeg, Booking
-
-logger = logging.getLogger(__name__)
 
 
 import logging
@@ -959,7 +956,7 @@ class CompleteTripLegView(APIView):
     2. Releases held escrow balance into the provider's wallet available balance.
     3. Resets provider.is_busy = False (re-enables dispatch availability).
     4. Evaluates master booking completion (if all legs are finished).
-    5. Broadcasts completion over WebSocket & sends FCM push notification.
+    5. Broadcasts completion over both `ride_{leg_id}` and `user_{customer_id}` WebSocket groups & sends FCM backup.
     """
     permission_classes = [permissions.IsAuthenticated]
 
@@ -977,9 +974,9 @@ class CompleteTripLegView(APIView):
                 "provider",
                 "provider__organization",
                 "booking",
-                "booking__customer"
+                "booking__customer",
             ),
-            id=leg_id
+            id=leg_id,
         )
 
         # 1. Delegated Driver Guardrail check (for RIDE pillar)
@@ -1036,28 +1033,35 @@ class CompleteTripLegView(APIView):
                 booking.status = Booking.Status.COMPLETED
                 booking.save(update_fields=["status"])
 
-        # 8. Broadcast completion via WebSocket Channels
+        # 8. Broadcast completion via WebSocket Channels (both ride room and customer's personal channel)
         channel_layer = get_channel_layer()
         ride_group_name = f"ride_{leg.id}"
+        customer_group_name = f"user_{booking.customer_id}"
+
+        status_payload = {
+            "type": "leg_status_update",
+            "leg_id": str(leg.id),
+            "booking_id": str(booking.id),
+            "booking_reference": booking.reference_code,
+            "provider_id": str(current_provider.id),
+            "status": leg.status,
+            "pillar": leg.pillar,
+            "booking_status": booking.status,
+            "message": f"Your {leg.get_pillar_display()} leg has been completed.",
+        }
 
         try:
-            async_to_sync(channel_layer.group_send)(
-                ride_group_name,
-                {
-                    "type": "leg_status_update",
-                    "leg_id": str(leg.id),
-                    "status": leg.status,
-                    "pillar": leg.pillar,
-                    "booking_status": booking.status,
-                    "message": f"Your {leg.get_pillar_display()} leg has been completed."
-                }
-            )
+            async_to_sync(channel_layer.group_send)(ride_group_name, status_payload)
+            async_to_sync(channel_layer.group_send)(customer_group_name, status_payload)
         except Exception as e:
-            logger.error(f"Failed to broadcast WebSocket status update for leg {leg.id}: {e}")
+            logger.error(f"Failed to broadcast WebSocket completion update for leg {leg.id}: {e}")
 
-        # 9. Dispatch FCM Push Notification to Customer
+        # 9. Dispatch FCM Push Notification to Customer (background / tray backup)
         try:
-            driver_name = current_provider.business_name or f"{request.user.first_name} {request.user.last_name}".strip()
+            driver_name = (
+                current_provider.business_name
+                or f"{request.user.first_name} {request.user.last_name}".strip()
+            )
             title = "Trip Completed! 🎉"
             message = f"You have arrived at your destination with {driver_name}. Thanks for traveling with Zuru!"
 
@@ -1071,8 +1075,8 @@ class CompleteTripLegView(APIView):
                     "leg_id": str(leg.id),
                     "pillar": leg.pillar,
                     "provider_id": str(current_provider.id),
-                    "click_action": "OPEN_BOOKING_SUMMARY"
-                }
+                    "click_action": "OPEN_BOOKING_SUMMARY",
+                },
             )
         except Exception as e:
             logger.error(f"Failed to dispatch FCM completion notification for leg {leg.id}: {e}")
@@ -1083,7 +1087,7 @@ class CompleteTripLegView(APIView):
                 "leg_id": str(leg.id),
                 "status": leg.status,
                 "is_busy": current_provider.is_busy,
-                "master_booking_status": booking.status
+                "master_booking_status": booking.status,
             },
             status=status.HTTP_200_OK,
         )
