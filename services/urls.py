@@ -7,16 +7,17 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.routers import DefaultRouter
 from ranged_fileresponse import RangedFileResponse
 
-from search.views import GlobalSearchView, NearbyServicesView  # 👈 Import search view
+from search.views import GlobalSearchView, NearbyServicesView
 from .views import (
     StayServiceViewSet,
     RideServiceViewSet,
     GoServiceViewSet,
     ServiceMediaViewSet,
-    AreaServicesViewSet,  # 👈 Import AreaServicesViewSet
+    AreaServicesViewSet,
     ProviderServicesSummaryView,
     PublicServiceDetailView,
-    ExploreFeedView,  # 1. Import ExploreFeedView
+    ExploreFeedView,
+    WishlistViewSet,
 )
 
 @csrf_exempt
@@ -46,6 +47,7 @@ router.register(r"rides", RideServiceViewSet, basename="ride-service")
 router.register(r"gos", GoServiceViewSet, basename="go-service")
 router.register(r"media", ServiceMediaViewSet, basename="service-media")
 router.register(r"area", AreaServicesViewSet, basename="area-services")
+router.register(r"wishlists", WishlistViewSet, basename="wishlist")
 
 urlpatterns = [
     # Explore feed endpoint for consumer discovery

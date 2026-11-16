@@ -306,3 +306,101 @@ class GoExploreCardSerializer(BaseExploreCardSerializer):
             "duration_hours", "difficulty", "provider_name",
             "media",
         ]
+
+
+
+
+from rest_framework import serializers
+from django.contrib.contenttypes.models import ContentType
+from .models import Wishlist, WishlistItem, StayService, RideService, GoService
+from .serializers import StayServiceSerializer, RideServiceSerializer, GoServiceSerializer
+
+SERVICE_MODEL_MAP = {
+    "stay": StayService,
+    "ride": RideService,
+    "go": GoService,
+}
+
+class WishlistItemSerializer(serializers.ModelSerializer):
+    # Write-only inputs for easy frontend payload
+    service_type = serializers.ChoiceField(choices=["stay", "ride", "go"], write_only=True)
+    service_id = serializers.UUIDField(write_only=True) # Change to IntegerField if using int PKs
+    
+    # Read-only outputs for the mobile app
+    resolved_service_type = serializers.SerializerMethodField()
+    service_details = serializers.SerializerMethodField()
+
+    class Meta:
+        model = WishlistItem
+        fields = [
+            "id", 
+            "service_type", 
+            "service_id", 
+            "resolved_service_type", 
+            "service_details", 
+            "note", 
+            "added_at"
+        ]
+        read_only_fields = ["id", "added_at"]
+
+    def get_resolved_service_type(self, obj):
+        model_cls = obj.content_type.model_class()
+        for key, cls in SERVICE_MODEL_MAP.items():
+            if cls == model_cls:
+                return key
+        return "unknown"
+
+    def get_service_details(self, obj):
+        """Dynamically serialize the underlying Stay, Ride, or Go service."""
+        service = obj.service
+        if not service:
+            return None # Service may have been deleted by provider
+
+        context = self.context
+        if isinstance(service, StayService):
+            return StayServiceSerializer(service, context=context).data
+        elif isinstance(service, RideService):
+            return RideServiceSerializer(service, context=context).data
+        elif isinstance(service, GoService):
+            return GoServiceSerializer(service, context=context).data
+        return None
+
+    def validate(self, attrs):
+        service_type = attrs.pop("service_type")
+        service_id = attrs.pop("service_id")
+        model_cls = SERVICE_MODEL_MAP[service_type]
+
+        # Ensure the service actually exists (and optionally is active)
+        if not model_cls.objects.filter(id=service_id).exists():
+            raise serializers.ValidationError({
+                "service_id": f"No {service_type} service found with ID {service_id}."
+            })
+
+        attrs["content_type"] = ContentType.objects.get_for_model(model_cls)
+        attrs["object_id"] = service_id
+        return attrs
+
+
+class WishlistSerializer(serializers.ModelSerializer):
+    items = WishlistItemSerializer(many=True, read_only=True)
+    item_count = serializers.IntegerField(source="items.count", read_only=True)
+
+    class Meta:
+        model = Wishlist
+        fields = [
+            "id", 
+            "name", 
+            "description", 
+            "planned_date", 
+            "item_count", 
+            "items", 
+            "created_at", 
+            "updated_at"
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+
+
+
+

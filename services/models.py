@@ -356,3 +356,63 @@ class ServiceMedia(models.Model):
             ).exclude(id=self.id).update(is_cover=False)
 
         super().save(*args, **kwargs)
+
+
+
+
+
+
+
+import uuid
+from django.db import models
+from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
+
+class Wishlist(models.Model):
+    """A trip collection created by a user to group saved services."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, 
+        on_delete=models.CASCADE, 
+        related_name="wishlists"
+    )
+    name = models.CharField(max_length=120) # e.g., "Diani December Trip"
+    description = models.TextField(blank=True, default="")
+    planned_date = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        # Prevent duplicate collection names for the same user
+        unique_together = ("user", "name")
+
+    def __str__(self):
+        return f"{self.name} ({self.user.email})"
+
+
+class WishlistItem(models.Model):
+    """A specific service (Stay, Ride, or Go) saved inside a Wishlist."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    wishlist = models.ForeignKey(
+        Wishlist, 
+        on_delete=models.CASCADE, 
+        related_name="items"
+    )
+    
+    # Generic relation to StayService, RideService, or GoService
+    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+    object_id = models.UUIDField() # Assuming your service PKs are UUIDs (change to PositiveIntegerField if int)
+    service = GenericForeignKey("content_type", "object_id")
+    
+    note = models.CharField(max_length=255, blank=True, default="") # e.g., "Check if breakfast is included"
+    added_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-added_at"]
+        # Prevent adding the exact same service twice to the same collection
+        unique_together = ("wishlist", "content_type", "object_id")
+
+    def __str__(self):
+        return f"{self.service} in {self.wishlist.name}"

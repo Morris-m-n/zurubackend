@@ -818,3 +818,104 @@ class ExploreFeedView(APIView):
         print("============================================================\n")
 
         return Response(response_data, status=status.HTTP_200_OK)
+
+
+
+
+
+
+import json
+from django.db import IntegrityError
+from django.contrib.contenttypes.models import ContentType
+from rest_framework import viewsets, permissions, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from .models import Wishlist, WishlistItem
+from .serializers import WishlistSerializer, WishlistItemSerializer, SERVICE_MODEL_MAP
+
+
+class WishlistViewSet(viewsets.ModelViewSet):
+    """ViewSet for managing user trip wishlists and toggling saved services."""
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = WishlistSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        print(f"\n--- [WISHLIST GET_QUERYSET] Action: '{self.action}' | User: {user.email} ---")
+        qs = Wishlist.objects.filter(user=user).prefetch_related("items")
+        print(f"📊 Collections Found: {qs.count()}")
+        return qs
+
+    def perform_create(self, serializer):
+        print(f"✅ [CREATE WISHLIST] '{serializer.validated_data.get('name')}' for {self.request.user.email}")
+        serializer.save(user=self.request.user)
+
+    @action(detail=True, methods=["post"], url_path="toggle-item")
+    def toggle_item(self, request, pk=None):
+        """
+        Like/Unlike toggle endpoint for a specific collection.
+        Payload: { "service_type": "stay" | "ride" | "go", "service_id": "<uuid>", "note": "optional" }
+        """
+        wishlist = self.get_object()
+        print(f"\n================ [TOGGLE WISHLIST ITEM] ================")
+        print(f"Collection: '{wishlist.name}' ({wishlist.id}) | User: {request.user.email}")
+        print(f"Payload: {json.dumps(request.data, default=str)}")
+
+        serializer = WishlistItemSerializer(data=request.data, context={"request": request})
+        if not serializer.is_valid():
+            print(f"❌ Validation Failed: {serializer.errors}")
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        content_type = serializer.validated_data["content_type"]
+        object_id = serializer.validated_data["object_id"]
+        note = serializer.validated_data.get("note", "")
+
+        existing_item = WishlistItem.objects.filter(
+            wishlist=wishlist,
+            content_type=content_type,
+            object_id=object_id
+        ).first()
+
+        if existing_item:
+            existing_item.delete()
+            wishlist.save(update_fields=["updated_at"]) # Bump collection timestamp
+            print(f"💔 [REMOVED] Service {object_id} removed from '{wishlist.name}'")
+            print("==================================================================\n")
+            return Response(
+                {"status": "removed", "message": "Removed from wishlist."}, 
+                status=status.HTTP_200_OK
+            )
+
+        new_item = WishlistItem.objects.create(
+            wishlist=wishlist,
+            content_type=content_type,
+            object_id=object_id,
+            note=note
+        )
+        wishlist.save(update_fields=["updated_at"])
+        print(f"❤️ [ADDED] Service {object_id} added to '{wishlist.name}'")
+        print("==================================================================\n")
+        
+        out_serializer = WishlistItemSerializer(new_item, context={"request": request})
+        return Response(
+            {"status": "added", "item": out_serializer.data}, 
+            status=status.HTTP_201_CREATED
+        )
+
+    @action(detail=False, methods=["get"], url_path="saved-ids")
+    def saved_ids(self, request):
+        """
+        Lightweight endpoint returning all service IDs saved across all user wishlists.
+        Useful on app launch so heart icons render filled/unfilled without heavy payloads.
+        """
+        items = WishlistItem.objects.filter(wishlist__user=request.user).select_related("content_type")
+        result = {"stay": [], "ride": [], "go": []}
+        
+        reverse_map = {cls: key for key, cls in SERVICE_MODEL_MAP.items()}
+        for item in items:
+            key = reverse_map.get(item.content_type.model_class())
+            if key:
+                result[key].append(str(item.object_id))
+                
+        return Response(result, status=status.HTTP_200_OK)
